@@ -6,6 +6,7 @@ import { generateUUID } from '@/lib/utils';
 import { z } from 'zod';
 import { useCallback, useRef, useEffect, useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { assistantMessage, guestMessage } from '@/lib/chat-display';
 import { RoomCard } from '@/components/chatbot/RoomCard';
 import { BookingConfirmation } from '@/components/chatbot/BookingConfirmation';
 import { ChatHistorySidebar, type ChatHistoryItem } from '@/components/chatbot/ChatHistorySidebar';
@@ -116,6 +117,8 @@ type DateFields = z.infer<typeof dateFields>
 type ContactFields = z.infer<typeof contactFields>
 
 interface BookingData {
+  adults: number;
+  children: number;
   room: Room;
   checkIn: string;
   checkOut: string;
@@ -137,30 +140,9 @@ const parseJSONFromMessage = <Schema extends z.ZodTypeAny,>(content: string, mar
   return null;
 };
 
-const cleanMessageContent = (content: string): string => {
-  let cleanContent = content;
-  cleanContent = cleanContent.replace(/ROOM_CARDS_JSON:\s*\{[\s\S]*?\}/g, '');
-  cleanContent = cleanContent.replace(/\{\s*"(id|rooms)"[\s\S]*?\}\s*(?=\n|$)/g, '');
-  cleanContent = cleanContent.replace(/\[\s*\{[\s\S]*?\}\s*\]/g, '');
-  cleanContent = cleanContent.replace(/\{\s*"id":\s*"[^}]*$/g, '');
-  cleanContent = cleanContent.replace(/,\s*\{[\s\S]*$/g, '');
-
-  cleanContent = cleanContent.replace(/\]\}/g, '');
-  cleanContent = cleanContent.replace(/^\s*\}\s*$/gm, '');
-
-  cleanContent = cleanContent.replace(/UPDATE_TRACKER_JSON:\s*\{[\s\S]*?\}/g, '');
-  cleanContent = cleanContent.replace(/SHOW_GUEST_FORM_JSON:\s*\{[\s\S]*?\}/g, '');
-  cleanContent = cleanContent.replace(/SHOW_LOGIN_PROMPT_JSON:\s*\{[\s\S]*?\}/g, '');
-  cleanContent = cleanContent.replace(/SHOW_DATE_SELECTOR_JSON:\s*\{[\s\S]*?\}/g, '');
-  cleanContent = cleanContent.replace(/SHOW_PAYMENT_OPTIONS_JSON:\s*\{[\s\S]*?\}/g, '');
-
-  cleanContent = cleanContent.replace(/\n{3,}/g, '\n\n').trim();
-  return cleanContent;
-};
-
 const getParsedMessage = (content: string) => {
   return {
-    cleaned: cleanMessageContent(content),
+    cleaned: assistantMessage(content),
     guestForm: parseJSONFromMessage(content, 'SHOW_GUEST_FORM_JSON', contactFields),
     dateSelector: parseJSONFromMessage(content, 'SHOW_DATE_SELECTOR_JSON', dateFields),
     paymentOptions: parseJSONFromMessage(content, 'SHOW_PAYMENT_OPTIONS_JSON', paymentFields),
@@ -413,7 +395,7 @@ export default function ChatbotPage() {
     }
   }, [input]);
 
-  const handleBookRoom = (room: Room, checkIn: string, checkOut: string) => {
+  const handleBookRoom = (room: Room, stay: DateFields) => {
     if (!user) {
       if (confirm('You need to be logged in to make a reservation. Log in now?')) {
         window.location.href = `/login?returnUrl=${encodeURIComponent('/chatbot')}`;
@@ -425,8 +407,9 @@ export default function ChatbotPage() {
 
     setShowBooking({
       room,
-      checkIn, checkOut,
-            guestName: (user.user_metadata?.full_name as string) || '',
+      checkIn: stay.checkIn, checkOut: stay.checkOut,
+      adults: stay.adults, children: stay.children,
+      guestName: (user.user_metadata?.full_name as string) || '',
       guestEmail: user.email || '',
       guestPhone: (user.user_metadata?.phone as string) || '',
     });
@@ -488,11 +471,11 @@ Total: ${new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).
     if (!Array.isArray(msg.toolInvocations)) return null;
     for (const call of msg.toolInvocations) {
       if (call.toolName !== 'cekKetersediaan') continue;
-      const dates = dateFields.safeParse(call.args);
-      const result = call.result as { status?: string; rooms?: Room[] } | undefined;
+      const result = call.result as { status?: string; rooms?: Room[]; checkIn?: string; checkOut?: string } | undefined;
+      const dates = dateFields.safeParse(result?.checkIn ? result : call.args);
       if (!dates.success || result?.status !== 'available' || !Array.isArray(result.rooms) || !result.rooms.length) continue;
       const { checkIn, checkOut } = dates.data;
-      if (checkIn && checkOut > checkIn) return { rooms: result.rooms, checkIn, checkOut };
+      if (checkIn && checkOut > checkIn) return { rooms: result.rooms, ...dates.data };
     }
     return null;
   };
@@ -673,7 +656,7 @@ Phone: ${info.guestPhone}`
                     guestPhone: rawGuestForm.guestPhone || (user?.user_metadata?.phone as string | undefined) || '',
                   }
                 : null;
-              const effectiveDateSelector = dateSelector;
+              const effectiveDateSelector = availability ? null : dateSelector;
 
               const hasActiveToolInvocations = m.toolInvocations?.some(tool => !('result' in tool));
               const hasCompletedToolInvocations = m.toolInvocations && m.toolInvocations.length > 0;
@@ -749,7 +732,7 @@ Phone: ${info.guestPhone}`
 
                       <div className="font-inter">
                         {m.role === 'user' ? (
-                          <div className="text-sm leading-relaxed font-medium">{m.content}</div>
+                          <div className="text-sm leading-relaxed font-medium">{guestMessage(m.content)}</div>
                         ) : fallbackContent ? (
                           <MarkdownMessage
                             content={fallbackContent}
@@ -805,7 +788,7 @@ Phone: ${info.guestPhone}`
                               key={rep.type}
                               room={rep}
                               count={count}
-                    checkIn={availability!.checkIn} checkOut={availability!.checkOut} onBook={(room) => handleBookRoom(room, availability!.checkIn, availability!.checkOut)}
+                    checkIn={availability!.checkIn} checkOut={availability!.checkOut} onBook={(room) => handleBookRoom(room, availability!)}
                                                 />
                           ))}
                         </div>

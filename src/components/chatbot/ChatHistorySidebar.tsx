@@ -1,5 +1,6 @@
 ﻿'use client';
 
+import { guestMessage } from '@/lib/chat-display';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MessageSquare, Plus, Trash2, Clock, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -36,7 +37,7 @@ export function ChatHistorySidebar({
     const getChatTitle = (messages: LegacyInput[]) => {
         if (!messages || messages.length === 0) return 'New Chat';
         const firstUserMessage = messages.find(m => m.role === 'user');
-        const text = firstUserMessage?.content?.trim() || 'New Chat';
+        const text = guestMessage(firstUserMessage?.content ?? '').trim() || 'New Chat';
         return text.length > 50 ? text.slice(0, 50) + '...' : text;
     };
 

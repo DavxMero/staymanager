@@ -11,6 +11,8 @@ interface Room {
 }
 
 interface BookingDetails {
+    adults?: number;
+    children?: number;
     room: Room;
     checkIn: string;
     checkOut: string;
@@ -31,14 +33,16 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
     const [guestEmail, setGuestEmail] = useState(booking.guestEmail);
     
     const [guestPhone, setGuestPhone] = useState('');
-    const [adults, setAdults] = useState(1);
-    const [children, setChildren] = useState(0);
+    const [adultText, setAdults] = useState(String(booking.adults ?? 1));
+    const adults = Number(adultText);
+    const [childText, setChildren] = useState(String(booking.children ?? 0));
+    const children = Number(childText);
     const [breakfastIncluded, setBreakfastIncluded] = useState(false);
 
     const nameValid = guestName.trim().length >= 3;
     const emailValid = /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(guestEmail.trim());
     const phoneValid = guestPhone.replace(/\D/g, '').length >= 8;
-    const formValid = nameValid && emailValid && phoneValid && Number.isInteger(adults) && adults >= 1 && Number.isInteger(children) && children >= 0;
+    const formValid = nameValid && emailValid && phoneValid && Number.isSafeInteger(adults) && adults >= 1 && Number.isSafeInteger(children) && children >= 0;
 
     
     
@@ -65,7 +69,6 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
     const handleConfirm = async () => {
         if (!formValid) return;
         setIsSubmitting(true);
-        await new Promise(resolve => setTimeout(resolve, 1500));
         onConfirm({ guestName: guestName.trim(), guestEmail: guestEmail.trim(), guestPhone: guestPhone.trim(), adults, children, breakfastIncluded });
     };
 
@@ -84,7 +87,7 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                     exit={{ scale: 0.9, opacity: 0 }}
                     transition={{ type: "spring", duration: 0.3 }}
                     onClick={(e) => e.stopPropagation()}
-                    className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto"
+                    className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto"
                 >
                     
                     <div className="bg-blue-600 dark:bg-blue-700 p-6 text-white">
@@ -104,25 +107,25 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                     
                     <div className="p-6 space-y-4">
                         
-                        <div className="bg-gray-50 dark:bg-gray-700 rounded-xl p-4">
+                        <div className="bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-white rounded-xl p-4">
                             <h3 className="font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                                <svg className="w-5 h-5 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-5 h-5 text-blue-600 dark:text-blue-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                                 </svg>
                                 Room Information
                             </h3>
                             <div className="space-y-2 text-sm">
                                 <div className="flex justify-between">
-                                    <span className="text-gray-600 dark:text-gray-400">Type:</span>
+                                    <span className="text-gray-600 dark:text-gray-200">Type:</span>
                                     <span className="font-medium text-gray-900 dark:text-white">{booking.room.type}</span>
                                 </div>
                                 <div className="flex justify-between">
-                                    <span className="text-gray-600 dark:text-gray-400">Room Number:</span>
+                                    <span className="text-gray-600 dark:text-gray-200">Room Number:</span>
                                     <span className="font-medium text-gray-900 dark:text-white">{booking.room.number}</span>
                                 </div>
                                 <div className="flex justify-between">
-                                    <span className="text-gray-600 dark:text-gray-400">Price:</span>
-                                    <span className="font-bold text-blue-600 dark:text-blue-400">{formatPrice(booking.room.base_price)}/night</span>
+                                    <span className="text-gray-600 dark:text-gray-200">Price:</span>
+                                    <span className="font-bold text-blue-600 dark:text-blue-200">{formatPrice(booking.room.base_price)}/night</span>
                                 </div>
                             </div>
                         </div>
@@ -130,18 +133,18 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                         
                         <div className="bg-gray-50 dark:bg-gray-700 rounded-xl p-4">
                             <h3 className="font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                                <svg className="w-5 h-5 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-5 h-5 text-blue-600 dark:text-blue-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                                 </svg>
                                 Stay Duration
                             </h3>
                             <div className="space-y-2 text-sm">
                                 <div className="flex justify-between">
-                                    <span className="text-gray-600 dark:text-gray-400">Check-in:</span>
+                                    <span className="text-gray-600 dark:text-gray-200">Check-in:</span>
                                     <span className="font-medium text-gray-900 dark:text-white">{booking.checkIn}</span>
                                 </div>
                                 <div className="flex justify-between">
-                                    <span className="text-gray-600 dark:text-gray-400">Check-out:</span>
+                                    <span className="text-gray-600 dark:text-gray-200">Check-out:</span>
                                     <span className="font-medium text-gray-900 dark:text-white">{booking.checkOut}</span>
                                 </div>
                     <div className="flex justify-between"><span>Estimated room subtotal</span><span>{formatPrice(booking.room.base_price * ((Date.parse(booking.checkOut) - Date.parse(booking.checkIn)) / 86400000))}</span></div>
@@ -151,17 +154,17 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                         
                         <div className="bg-gray-50 dark:bg-gray-700 rounded-xl p-4">
                             <h3 className="font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                                <svg className="w-5 h-5 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-5 h-5 text-blue-600 dark:text-blue-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                                 </svg>
                                 Verify Your Details
                             </h3>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                            <p className="text-xs text-gray-500 dark:text-gray-200 mb-3">
                                 Enter the details of the staying guest. You can book on behalf of someone else.
                             </p>
                             <div className="space-y-3 text-sm">
                                 <div>
-                                    <label htmlFor="bc-guest-name" className="block text-gray-600 dark:text-gray-400 mb-1">Full Name</label>
+                                    <label htmlFor="bc-guest-name" className="block text-gray-600 dark:text-gray-200 mb-1">Full Name</label>
                                     <input
                                         id="bc-guest-name"
                                         type="text"
@@ -172,11 +175,11 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                                         placeholder="Name as on ID"
                                     />
                                     {showNameError && (
-                                        <p className="mt-1 text-xs text-red-500">Name must be at least 3 characters.</p>
+                                        <p className="mt-1 text-xs text-red-700 dark:text-red-200">Name must be at least 3 characters.</p>
                                     )}
                                 </div>
                                 <div>
-                                    <label htmlFor="bc-guest-phone" className="block text-gray-600 dark:text-gray-400 mb-1">Phone No.</label>
+                                    <label htmlFor="bc-guest-phone" className="block text-gray-600 dark:text-gray-200 mb-1">Phone No.</label>
                                     <input
                                         id="bc-guest-phone"
                                         type="tel"
@@ -187,11 +190,11 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                                         placeholder="+62 8xx xxxx xxxx"
                                     />
                                     {showPhoneError && (
-                                        <p className="mt-1 text-xs text-red-500">Phone number must be at least 8 digits.</p>
+                                        <p className="mt-1 text-xs text-red-700 dark:text-red-200">Phone number must be at least 8 digits.</p>
                                     )}
                                 </div>
                                 <div>
-                                    <label htmlFor="bc-guest-email" className="block text-gray-600 dark:text-gray-400 mb-1">Account Email</label>
+                                    <label htmlFor="bc-guest-email" className="block text-gray-600 dark:text-gray-200 mb-1">Account Email</label>
                                     <input
                                         id="bc-guest-email"
                                         type="email" readOnly
@@ -201,18 +204,21 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                                         className={`w-full px-3 py-2 rounded-lg border bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 ${showEmailError ? 'border-red-400 dark:border-red-500' : 'border-gray-300 dark:border-gray-600'}`}
                                         placeholder="email@example.com"
                                     />
-                    <p className="mt-1 text-xs text-gray-500">Reservations are linked to your signed-in account.</p>
+                    <p className="mt-1 text-xs text-gray-600 dark:text-gray-200">Reservations are linked to your signed-in account.</p>
                                                         {showEmailError && (
-                                        <p className="mt-1 text-xs text-red-500">Invalid email format.</p>
+                                        <p className="mt-1 text-xs text-red-700 dark:text-red-200">Invalid email format.</p>
                                     )}
                                 </div>
-                                <div className="grid grid-cols-2 gap-3"><label>Adults<input type="number" min="1" step="1" value={adults} onChange={(e) => setAdults(e.target.value === '' ? 0 : Number(e.target.value))} disabled={isSubmitting} className="w-full rounded-lg border px-3 py-2 text-gray-900" /></label><label>Children<input type="number" min="0" step="1" value={children} onChange={(e) => setChildren(e.target.value === '' ? 0 : Number(e.target.value))} disabled={isSubmitting} className="w-full rounded-lg border px-3 py-2 text-gray-900" /></label></div>
-                                <label className="flex items-center gap-2"><input type="checkbox" checked={breakfastIncluded} onChange={(e) => setBreakfastIncluded(e.target.checked)} disabled={isSubmitting} /> Breakfast for all guests (Rp50,000 per guest per night)</label>
+                                <div className="grid grid-cols-2 gap-3">
+                                    <GuestCount label="Adults" value={adultText} onChange={setAdults} disabled={isSubmitting} required />
+                                    <GuestCount label="Children" value={childText} onChange={setChildren} disabled={isSubmitting} />
+                                </div>
+                                <label className="flex items-center gap-2"><input type="checkbox" checked={breakfastIncluded} onChange={(e) => setBreakfastIncluded(e.target.checked)} disabled={isSubmitting} /> Breakfast for all guests (Rp50.000 per guest per night)</label>
                                 <button
                                     type="button"
                                     onClick={fillFromAccount}
                                     disabled={isSubmitting}
-                                    className="w-full text-sm font-medium text-blue-600 dark:text-blue-400 border border-blue-300 dark:border-blue-500/50 rounded-lg py-2 hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors disabled:opacity-50"
+                                    className="w-full text-sm font-medium text-blue-600 dark:text-blue-100 border border-blue-300 dark:border-blue-500/50 rounded-lg py-2 hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors disabled:opacity-50"
                                 >
                                     Use my account details
                                 </button>
@@ -232,7 +238,7 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                         <button
                             onClick={handleConfirm}
                             disabled={isSubmitting || !formValid}
-                            className="flex-1 bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-semibold py-3 rounded-lg transition-colors shadow-sm disabled:opacity-50 flex items-center justify-center gap-2"
+                            className="flex-1 bg-blue-600 hover:bg-blue-700 dark:bg-blue-700 dark:hover:bg-blue-800 text-white font-semibold py-3 rounded-lg transition-colors shadow-sm disabled:bg-slate-600 disabled:text-slate-100 flex items-center justify-center gap-2"
                         >
                             {isSubmitting ? (
                                 <>
@@ -251,4 +257,23 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
             </motion.div>
         </AnimatePresence>
     );
+}
+
+export function GuestCount({ label, value, onChange, disabled, required = false }: {
+    label: string; value: string; onChange: (value: string) => void; disabled: boolean; required?: boolean
+}) {
+    return (
+        <label className="text-gray-800 dark:text-gray-100">
+            {label}
+            <input
+                type="text" inputMode="numeric" pattern="[0-9]*" required={required}
+                value={value} disabled={disabled} placeholder={required ? 'Min. 1' : 'Optional'}
+                onChange={event => {
+                    const next = event.target.value
+                    if (/^\d*$/.test(next)) onChange(next.replace(/^0+(?=\d)/, ''))
+                }}
+                className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-base text-gray-900 focus:ring-2 focus:ring-blue-500 dark:border-gray-500 dark:bg-gray-800 dark:text-white dark:placeholder:text-gray-300"
+            />
+        </label>
+    )
 }

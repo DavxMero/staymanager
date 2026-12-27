@@ -1,6 +1,7 @@
 ﻿'use client';
 
 import { motion } from 'framer-motion';
+import { GuestCount } from './BookingConfirmation';
 import { Users, BedDouble, Check } from 'lucide-react';
 import { useState } from 'react';
 
@@ -25,8 +26,16 @@ export function InteractiveBookingCard({ bookingInfo, onUpdate, stage = 'info' }
     const [editMode, setEditMode] = useState(false);
     const [localInfo, setLocalInfo] = useState(bookingInfo);
 
+    const [adultText, setAdults] = useState(String(bookingInfo.adults ?? 1));
+    const [childText, setChildren] = useState(String(bookingInfo.children ?? 0));
+    const hasCounts = stage === 'preferences' || stage === 'confirm';
+    const countValid = !hasCounts || (Number.isSafeInteger(Number(adultText)) && Number(adultText) >= 1 && Number.isSafeInteger(Number(childText)));
+
     const handleSave = () => {
-        onUpdate?.(localInfo);
+        if (!countValid) return;
+        const saved = hasCounts ? { ...localInfo, adults: Number(adultText), children: Number(childText) } : localInfo;
+        setLocalInfo(saved);
+        onUpdate?.(saved);
         setEditMode(false);
     };
 
@@ -48,7 +57,13 @@ export function InteractiveBookingCard({ bookingInfo, onUpdate, stage = 'info' }
                     Booking Information
                 </h3>
                 <button
-                    onClick={() => setEditMode(!editMode)}
+                    onClick={() => {
+                        if (editMode) {
+                            setAdults(String(localInfo.adults ?? 1));
+                            setChildren(String(localInfo.children ?? 0));
+                        }
+                        setEditMode(!editMode);
+                    }}
                     className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
                 >
                     {editMode ? 'Cancel' : 'Edit'}
@@ -145,22 +160,8 @@ export function InteractiveBookingCard({ bookingInfo, onUpdate, stage = 'info' }
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
-                            <InfoField
-                                label="Adults"
-                                value={localInfo.adults?.toString() || '1'}
-                                editMode={editMode}
-                                onChange={(v) => setLocalInfo({ ...localInfo, adults: parseInt(v) || 1 })}
-                                icon="👨"
-                                type="number"
-                            />
-                            <InfoField
-                                label="Children"
-                                value={localInfo.children?.toString() || '0'}
-                                editMode={editMode}
-                                onChange={(v) => setLocalInfo({ ...localInfo, children: parseInt(v) || 0 })}
-                                icon="👶"
-                                type="number"
-                            />
+                            <GuestCount label="Adults" value={adultText} onChange={setAdults} disabled={!editMode} required />
+                            <GuestCount label="Children" value={childText} onChange={setChildren} disabled={!editMode} />
                         </div>
                     </div>
                 )}
@@ -170,6 +171,7 @@ export function InteractiveBookingCard({ bookingInfo, onUpdate, stage = 'info' }
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         onClick={handleSave}
+                        disabled={!countValid}
                         className="w-full bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-lg font-semibold shadow-sm transition-colors"
                     >
                         Save Changes

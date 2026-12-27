@@ -1,5 +1,6 @@
 'use client';
 
+import { guestMessage, assistantMessage } from '@/lib/chat-display';
 import { useMemo, useCallback, useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { motion } from 'framer-motion';
@@ -112,7 +113,7 @@ export default function ChatHistoryPage() {
                             {chats.map((chat) => {
                                 const messageCount = chat.messages?.length || 0;
                                 const lastMessage = chat.messages?.[messageCount - 1];
-                                const preview = lastMessage?.content?.substring(0, 60) || 'No messages';
+                                const preview = (lastMessage?.role === 'user' ? guestMessage : assistantMessage)(lastMessage?.content ?? '').slice(0, 60) || 'No messages';
 
                                 return (
                                     <motion.div
@@ -195,7 +196,7 @@ export default function ChatHistoryPage() {
                                                     </span>
                                                 </div>
                                                 <div className="whitespace-pre-wrap text-sm">
-                                                    {message.content}
+                                                    {(message.role === 'user' ? guestMessage : assistantMessage)(message.content ?? '')}
                                                 </div>
                                                 {message.toolInvocations && message.toolInvocations.length > 0 && (
                                                     <div className="mt-2 pt-2 border-t border-white/20">

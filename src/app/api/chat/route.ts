@@ -1,5 +1,6 @@
 ﻿import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { streamText, tool, stepCountIs, safeValidateUIMessages, convertToModelMessages, type UIMessage } from 'ai';
+import { matchingRates, pricePreference, relativeStay } from '@/lib/room-search';
 import { hotelDay, HOTEL_TIME_ZONE, nightsBetween } from '@/lib/stays';
 import { z } from 'zod';
 import { serviceClient as supabase } from '@/lib/auth/server-permissions';
@@ -77,6 +78,13 @@ export async function POST(req: Request) {
 Anonymous (not logged in).`;
 
   const lastText = messages.at(-1)?.parts.filter(p => p.type === 'text').map(p => p.text).join(' ') ?? '';
+  const previousRequest = messages.slice(0, -1).reverse().find(message => message.role === 'user')
+    ?.parts.filter(part => part.type === 'text').map(part => part.text).join(' ') ?? '';
+  const picker = /^I want to book from (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}) for (\d+) adults and (\d+) children\.$/.exec(lastText);
+  const preference = pricePreference(picker ? previousRequest : lastText);
+  const requestedDates = picker ? { checkIn: picker[1], checkOut: picker[2] } : relativeStay(lastText, hotelDay());
+  const search = !!requestedDates && (picker || preference || /\b(?:kamar|tersedia|cek|room|menginap)\b/i.test(lastText))
+    && !/\b(?:batal|cancel|reservasi saya|ubah|konfirmasi|pesanan saya)\b/i.test(lastText);
   const wrappedMessages: UIMessage[] = messages.map((m: UIMessage) => m.role === 'user' ? { ...m, parts: m.parts.map(p => p.type === 'text' ? { ...p, text: `<guest_message>\n${p.text}\n</guest_message>` } : p) } : m);
 
   const property = hotel?.property_info || {};
@@ -89,7 +97,16 @@ Anonymous (not logged in).`;
     onError: ({ error }) => console.error('[/api/chat]', chatError(error)),
     maxRetries: 2,
     toolChoice: 'auto',
-    prepareStep: ({ stepNumber }) => enableBooking && stepNumber === 0 && lastText.startsWith('KONFIRMASI PESAN ') ? { toolChoice: { type: 'tool', toolName: 'createBooking' } } : { toolChoice: 'auto' },
+    prepareStep: ({ stepNumber, steps }) => {
+      if (stepNumber === 0 && enableBooking && lastText.startsWith('KONFIRMASI PESAN ')) {
+        return { toolChoice: { type: 'tool', toolName: 'createBooking' } };
+      }
+      if (stepNumber === 0 && search) return { toolChoice: { type: 'tool', toolName: 'cekKetersediaan' } };
+      if (steps.at(-1)?.toolResults.some(result => result.toolName === 'cekKetersediaan')) {
+        return { toolChoice: 'none' };
+      }
+      return { toolChoice: 'auto' };
+    },
 
     system: `You are ${hotelName}'s AI concierge. Tone: concise and ${personality}. Reply in the guest's language (default Indonesian; switch if they switch).${userContextSection}
 ${enableBooking ? '' : 'New reservations by chat are disabled. Do not offer a quote or create a reservation. Refer the guest to the front desk.'}
@@ -152,12 +169,14 @@ For a cancellable booking, the FIRST confirmation request MUST show the exact st
 # Booking flow
 
 ## Step 1 — Ask for dates
-When the guest asks about availability or booking, DO NOT call cekKetersediaan yet. Reply with a short message and append SHOW_DATE_SELECTOR_JSON.
-Even if the guest says "besok"/"tomorrow"/"weekend", still show the date picker (you may pre-fill if obvious) and let them confirm. The frontend collects: checkIn (YYYY-MM-DD), checkOut (YYYY-MM-DD), adults, children.
+If dates are missing, ask for them using SHOW_DATE_SELECTOR_JSON. If a range is clear, call cekKetersediaan now, even for relative dates. Besok hingga lusa means ONE night, tomorrow through the following day.
+For cheapest/most expensive questions without dates, call getRoomTypes and state the nightly rate without claiming availability. Price requests are not room types. Do not infer a type unless explicitly named.
+${requestedDates ? 'Use these exact hotel dates: ' + JSON.stringify(requestedDates) : ''}
+${preference ? 'Requested rate: ' + preference + '. Compare prices in the tool results and state the matching room type and rate per night.' : ''}
 
 ## Step 2 — Check availability
 After the user's message contains explicit dates in YYYY-MM-DD format (the date picker sends them this way, e.g. "I want to book from 2026-05-17 to 2026-05-18 for 1 adults and 0 children"), CALL cekKetersediaan(checkIn, checkOut).
-- If status === "available": reply with short prose + ROOM_CARDS_JSON using the rooms array verbatim from the tool result.
+- If status === "available": answer briefly using the dates and rates in the result. The UI renders room cards automatically. Do not request dates again or emit a date selector after a successful availability check. Never output ROOM_CARDS_JSON, room IDs, raw JSON arrays, or internal tool data.
 - If status === "unavailable": say so politely and offer to try other dates.
 
 ## Step 3 — Collect guest info (logged-in only)
@@ -166,7 +185,7 @@ The reservation email must match the signed-in account email, even when booking 
 If booking fails, do not claim success or offer payment. If the status is uncertain, ask the guest to check their bookings or contact reception before retrying.
 
 ## Step 4 — Create the booking
-Call createBooking with all required fields to obtain a quote. If it returns CONFIRMATION_REQUIRED, no reservation exists: show the quote, including room, dates, guest counts, breakfast, contact, notes, nightly rate and total. Show its confirmation value exactly as returned on a single line and ask the guest to send that exact line alone if they agree. Do not call again in the same turn or claim success. When the guest sends that exact line, call createBooking with exactly the same arguments. If details or price change, show the new quote and exact confirmation. Generic yes or a modal click alone is not sufficient. Only a success result means a reservation exists; only then provide its reference and payment options.
+Call createBooking with all required fields to obtain a quote. If it returns CONFIRMATION_REQUIRED, no reservation exists. Ask the guest to review the on-screen quote and press the confirmation button. Never print a confirmation payload or raw JSON. Only invoke createBooking again on a new explicit confirmation message, matching the quote exactly. Only a success result means a booking exists.
 
 ## Step 5 — Payment
 Emit SHOW_PAYMENT_OPTIONS_JSON using the totalAmount returned by createBooking, including breakfast.
@@ -192,9 +211,6 @@ When you need input from the guest, append exactly ONE marker at the very end of
 
 2. SHOW_GUEST_FORM_JSON:{"guestName":"","guestEmail":"","guestPhone":""}
    Pre-fill known fields from the "Guest profile" section above. Leave unknown fields as "".
-
-3. ROOM_CARDS_JSON:{"rooms":[{"id":"...","number":"...","type":"...","base_price":0,"image_url":null,"images":[],"amenities":[],"max_occupancy":null,"room_size":null,"bed_configuration":null,"description":null}]}
-   Emit after cekKetersediaan returns rooms. Pass each room object verbatim — keep null/[] for missing fields, never omit a field.
 
 4. SHOW_PAYMENT_OPTIONS_JSON:{"totalAmount":1500000}
    Emit when asking for payment method. totalAmount is in Rupiah (integer).
@@ -223,7 +239,7 @@ SHOW_DATE_SELECTOR_JSON:{\"checkIn\":\"\",\"checkOut\":\"\",\"adults\":1,\"child
 
 Example 3 — Dates confirmed
 User: "I want to book from 2026-05-17 to 2026-05-18 for 1 adults and 0 children."
-You: [Call cekKetersediaan with checkIn=2026-05-17, checkOut=2026-05-18, then reply with prose + ROOM_CARDS_JSON using the exact rooms array from the tool result.]
+You: [Call cekKetersediaan with checkIn=2026-05-17, checkOut=2026-05-18, then summarize the result in one sentence.]
 
 Example 4 — Missing phone (logged-in)
 User: "Saya pilih kamar Deluxe 203"
@@ -249,6 +265,8 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
           tipeKamar: z.string().optional().describe('Optional: Specific room type filter (e.g., "Standard", "Deluxe", "Suite")'),
         }),
         execute: async ({ checkIn, checkOut, tipeKamar }) => {
+          if (requestedDates) ({ checkIn, checkOut } = requestedDates);
+          if (preference && tipeKamar && !(picker ? previousRequest : lastText).toLowerCase().includes(tipeKamar.toLowerCase())) tipeKamar = undefined;
           if (!z.string().date().safeParse(checkIn).success || !z.string().date().safeParse(checkOut).success || checkIn < hotelDay() || checkOut <= checkIn) return { status: 'error', message: 'INVALID_DATE: Gunakan tanggal valid; check-in tidak boleh di masa lalu dan check-out harus setelah check-in.' };
           const { data: busyBookings, error: busyError } = await supabase
             .from('reservations')
@@ -277,13 +295,14 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
             query = query.not('id', 'in', `(${busyRoomIds.join(',')})`);
           }
 
-          if (tipeKamar) {
+          if (tipeKamar && !pricePreference(tipeKamar)) {
             
             const escaped = tipeKamar.replace(/[%_]/g, '\\$&');
             query = query.ilike('type', `%${escaped}%`);
           }
 
-          const { data: availableRooms } = await query;
+          const { data: availableRooms, error: roomsError } = await query;
+          if (roomsError) return { status: 'error', message: 'Data kamar belum dapat dimuat.' };
 
           if (!availableRooms || availableRooms.length === 0) {
             return {
@@ -293,11 +312,12 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
           }
 
           const uniqueTypes = Array.from(new Set(availableRooms.map((r) => r.type)));
-          const { data: typeMeta } = await supabase
+          const { data: typeMeta, error: typeMetaError } = await supabase
             .from('custom_room_types')
             .select('name, images, amenities, max_occupancy, room_size, bed_configuration, description')
             .in('name', uniqueTypes);
 
+          if (typeMetaError) return { status: 'error', message: 'Kapasitas kamar belum dapat dimuat.' };
           const metaByName = new Map(
             (typeMeta || []).map((t: Record<string, unknown>) => [t.name as string, t]),
           );
@@ -324,9 +344,13 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
             };
           });
 
+          const count = picker ? Number(picker[3]) + Number(picker[4]) : 0;
+          const eligible = enrichedRooms.filter(room => !count || Number(room.max_occupancy) >= count);
+          if (!eligible.length) return { status: 'unavailable', checkIn, checkOut, message: 'Kapasitas kamar tidak mencukupi.' };
           return {
-            status: 'available',
-            rooms: enrichedRooms
+            status: 'available', checkIn, checkOut, preference,
+            adults: picker ? Number(picker[3]) : 1, children: picker ? Number(picker[4]) : 0,
+            rooms: matchingRates(eligible, preference),
           };
         },
       }),
@@ -419,7 +443,7 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
 
             const roomTypesMap = new Map();
 
-            rooms.forEach(room => {
+            matchingRates(rooms, preference).forEach(room => {
               if (!roomTypesMap.has(room.type)) {
                 roomTypesMap.set(room.type, {
                   type: room.type,
