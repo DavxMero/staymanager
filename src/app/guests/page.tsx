@@ -42,6 +42,8 @@ import { PhoneInput } from "@/components/ui/phone-input"
 import { BookingActions } from "@/components/booking/BookingActions"
 import { getBalance, settleStay } from '@/app/occupancy/settlement'
 import { checkinDue, checkoutAmounts, hotelDay } from '@/lib/stays'
+import { overview, type Overview } from './desk'
+import { StayActions } from './StayActions'
 import { BookingBadge } from '@/components/booking/BookingBadge'
 import { beforeCheckIn, paymentLabel } from '@/lib/booking-status'
 import { confirmArrival } from './arrival'
@@ -64,7 +66,10 @@ interface Booking {
   guest_name?: string
   guest_phone?: string
   guest_email?: string
-  guest_id?: number
+  guest_id?: string
+  payments?: Payment[]
+  late_until?: string
+  breakfast_price?: number
   room_id: string
   adults?: number
   children?: number
@@ -90,6 +95,7 @@ interface Payment {
 }
 
 interface GuestWithBooking extends Guest {
+  stays?: Booking[]
   currentBooking?: Booking
   payments?: Payment[]
 }
@@ -106,7 +112,8 @@ export default function GuestsPage() {
   const [error, setError] = useState<string | null>(null)
   const [isViewMode, setIsViewMode] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'history' | 'pending' | 'confirmed' | 'arrival-confirmed' | 'cancelled'>('all')
+  const [filterStatus, setFilterStatus] = useState('Live')
+  const [desk,setDesk] = useState<Overview | null>(null)
 
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false)
   const [paymentType, setPaymentType] = useState<'checkin' | 'checkout'>('checkin')
@@ -122,158 +129,56 @@ export default function GuestsPage() {
 
   useEffect(() => {
     void fetchGuests()
+    const timer = setInterval(() => { if (!document.hidden) void fetchGuests() }, 60000)
     const channel = supabase.channel('guest-booking-status')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => {
         void fetchGuests()
       }).subscribe()
-    return () => { void supabase.removeChannel(channel) }
+    return () => { clearInterval(timer); void supabase.removeChannel(channel) }
   }, [])
 
   const fetchGuests = async () => {
     try {
-      const { data: guestsData, error: guestsError } = await supabase
-        .from('guests')
-        .select('*')
-        .order('full_name')
-
-      if (guestsError) {
-        console.error('Error fetching guests table:', guestsError)
-
-        let errorMessage = `Database error: ${guestsError.message}. `;
-
-        if (guestsError.code === 'PGRST116') {
-          errorMessage += `Table 'guests' doesn't exist. Please run COMPLETE_FRESH_DATABASE.sql in Supabase SQL Editor to set up the database.`;
-        } else if (guestsError.message?.includes('relation') && guestsError.message?.includes('does not exist')) {
-          errorMessage += `Database tables not found. Please run COMPLETE_FRESH_DATABASE.sql in Supabase SQL Editor to create all required tables.`;
-        } else {
-          errorMessage += `Check your Supabase connection and ensure the database is set up correctly.`;
-        }
-
-        setError(errorMessage);
-        throw guestsError;
+      const [profiles, bookings, summary] = await Promise.all([
+        supabase.from('guests').select('*').order('full_name'),
+        supabase.from('reservations').select('id,booking_id,guest_id,guest_name,guest_email,guest_phone,room_id,room_number,room_type,check_in,check_out,actual_check_in,actual_check_out,status,payment_status,room_rate,total_amount,breakfast_included,breakfast_price,breakfast_pax,late_until,auto_cancelled_at,payments(id,reservation_id,amount,payment_method,payment_date,transaction_id,status)').order('check_in',{ascending:false}),
+        overview()
+      ])
+      if (profiles.error || bookings.error) throw new Error('Could not load profiles or stays')
+      const rows: GuestWithBooking[] = profiles.data.map(g=>({...g,stays:[]}))
+      const byId = new Map(rows.map(g=>[g.id,g]))
+      for (const r of bookings.data) {
+        const stay = {...r,rooms:{room_number:r.room_number,type:r.room_type},
+          payments:r.payments.filter(p=>p.status==='completed')}
+        const profile = byId.get(r.guest_id)
+        if (profile) profile.stays?.push(stay)
+        else rows.push({id:'legacy-'+r.id,full_name:r.guest_name,email:r.guest_email,phone:r.guest_phone,stays:[stay]})
       }
-
-      if (!guestsData || guestsData.length === 0) {
-
-        setGuests([])
-        return
-      }
-
-      const guestsWithBookings = await Promise.all(
-        guestsData.map(async (guest) => {
-          try {
-            const { data: reservationsData, error: reservationsError } = await supabase
-              .from('reservations')
-              .select(`
-                id,
-                booking_id,
-                check_in,
-                check_out,
-                status,
-                payment_status,
-                arrival_confirmed_at,
-                auto_cancelled_at,
-                total_amount,
-                total_price,
-                room_rate,
-                guest_name,
-                guest_phone,
-                guest_email,
-                room_id,
-                room_number,
-                room_type,
-                guest_id,
-                adults,
-                children
-              `)
-              .eq('guest_id', guest.id)
-              .order('created_at', { ascending: false })
-
-            if (reservationsError) {
-              console.error('Error fetching reservation for guest:', guest.full_name, reservationsError)
-            }
-
-            const currentBooking = reservationsData?.find(r => r.status === 'checked-in')
-              ?? reservationsData?.find(r => beforeCheckIn.includes(r.status) && r.check_in <= hotelDay() && r.check_out > hotelDay())
-              ?? reservationsData?.filter(r => beforeCheckIn.includes(r.status) && r.check_in > hotelDay())
-                .sort((a,b) => a.check_in.localeCompare(b.check_in))[0]
-              ?? reservationsData?.[0] ?? null
-
-            if (currentBooking) {
-              let mappedRoomData: { room_number: string; type: string } | null = null
-
-              if (currentBooking.room_id) {
-                const { data: roomData, error: roomError } = await supabase
-                  .from('rooms')
-                  .select('number, type')
-                  .eq('id', currentBooking.room_id)
-                  .single()
-
-                if (roomError) {
-                  console.error('Error fetching room for booking:', currentBooking.id, roomError)
-                }
-
-                if (roomData) {
-                  mappedRoomData = {
-                    room_number: roomData.number,
-                    type: roomData.type
-                  }
-                }
-              }
-
-              if (!mappedRoomData && (currentBooking.room_number || currentBooking.room_type)) {
-                mappedRoomData = {
-                  room_number: currentBooking.room_number || '-',
-                  type: currentBooking.room_type || '-'
-                }
-              }
-
-              const { data: paymentsData, error: paymentsError } = await supabase
-                .from('payments')
-                .select('*')
-                .eq('reservation_id', currentBooking.id)
-                .eq('status', 'completed')
-                .order('payment_date', { ascending: false })
-
-              if (paymentsError) {
-                console.error('Error fetching payments for booking:', currentBooking.id, paymentsError)
-              }
-
-              return {
-                ...guest,
-                currentBooking: {
-                  ...currentBooking,
-                  rooms: mappedRoomData
-                },
-                payments: paymentsData || []
-              }
-            }
-
-            return guest
-          } catch (innerErr) {
-            console.error('Error processing guest:', guest.id, innerErr)
-            return guest
-          }
-        })
-      )
-
-      setGuests(guestsWithBookings)
-    } catch (err: unknown) {
-      console.error('Error fetching guests:', err)
-
-      let errorMessage = 'Failed to fetch guests. '
-      if (err instanceof Error) {
-        errorMessage += err.message + '. '
-      }
-      if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'PGRST116') {
-        errorMessage += 'Table might not exist. Run setup-guests-database.sql in Supabase SQL Editor.'
-      } else {
-        errorMessage += 'Check console for details or run setup-guests-database.sql to create tables.'
-      }
-
-      setError(errorMessage)
+      setGuests(rows)
+      setDesk(summary)
+      setError(null)
+    } catch {
+      setError('Unable to load front desk data. Please retry.')
     }
   }
+
+  const queue = new Map(desk?.queue.map(item=>[item.id,item]))
+  const views = ['Live','Arrivals','In House','Due Out','Overdue','Upcoming','No-show review','History','Cancelled','No Show','Directory']
+  const visible = guests.flatMap<GuestWithBooking>(guest=>{
+    if (filterStatus==='Directory') return guest.id.startsWith('legacy-') ? [] : [guest]
+    return (guest.stays ?? []).filter(stay=>{
+      const stage = queue.get(stay.id)?.stage
+      if (filterStatus==='Live') return !!stage
+      if (filterStatus==='In House') return stay.status==='checked-in'
+      if (filterStatus==='Due Out') return stay.status==='checked-in' && stay.check_out===hotelDay()
+      if (filterStatus==='History') return stay.status==='checked-out'
+      if (filterStatus==='Cancelled') return stay.status==='cancelled'
+      if (filterStatus==='No Show') return stay.status==='no_show'
+      return stage===filterStatus || stay.status===filterStatus
+    }).map(stay=>({...guest,currentBooking:stay,payments:stay.payments}))
+  }).filter(g=>[g.full_name,g.email,g.phone,g.currentBooking?.rooms?.room_number,g.currentBooking?.guest_name]
+    .some(v=>v?.toLowerCase().includes(searchTerm.toLowerCase())))
+    .sort((a,b)=>(queue.get(a.currentBooking?.id ?? '')?.deadline ?? '').localeCompare(queue.get(b.currentBooking?.id ?? '')?.deadline ?? ''))
 
   const handleAddGuest = () => {
     setIsReservationDialogOpen(true)
@@ -444,10 +349,20 @@ export default function GuestsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Guest Management</CardTitle>
-          <CardDescription>Manage hotel guest data</CardDescription>
+          <CardDescription>All times WITA · Checkout {desk?.policy.departure} · Grace {desk?.policy.grace} min · Arrival hold {desk?.policy.hold} h</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex gap-4 mb-4">
+          <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-4">
+            {['Arrivals','Due Out','Overdue','No-show review'].map(stage=>
+              <button key={stage} onClick={()=>setFilterStatus(stage)} className="rounded-lg border p-3 text-left hover:bg-muted">
+                <span className="text-sm text-muted-foreground">{stage}</span>
+                <strong className="block text-xl">{desk?.queue.filter(item=>item.stage===stage).length ?? 0}</strong>
+              </button>)}
+          </div>
+          {desk?.audit && <details className="mb-4 text-sm"><summary className="cursor-pointer">Night audit · {desk.audit.business_date}</summary>
+            In house {desk.audit.summary.inHouse} · Overdue {desk.audit.summary.overdue} · Review {desk.audit.summary.review} · No-shows {desk.audit.summary.noShows} · Held {formatCurrency(desk.audit.summary.held)} · Outstanding {formatCurrency(desk.audit.summary.outstanding)}
+          </details>}
+          <div className="flex flex-wrap gap-4 mb-4">
             <div className="flex-1 max-w-sm">
               <Input
                 placeholder="Search guest or room number..."
@@ -457,55 +372,34 @@ export default function GuestsPage() {
             </div>
             <Select
               value={filterStatus}
-              onValueChange={(value: 'all' | 'active' | 'history' | 'pending' | 'confirmed' | 'arrival-confirmed' | 'cancelled') => setFilterStatus(value)}
+              onValueChange={setFilterStatus}
             >
               <SelectTrigger className="w-[180px]">
                 <SelectValue placeholder="Filter Status" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Guests</SelectItem>
-                <SelectItem value="pending">Pending</SelectItem>
-                <SelectItem value="confirmed">Confirmed</SelectItem>
-                <SelectItem value="arrival-confirmed">Arrival Confirmed</SelectItem>
-                <SelectItem value="cancelled">Cancelled</SelectItem>
-                <SelectItem value="active">Currently Staying</SelectItem>
-                <SelectItem value="history">History (Checkout)</SelectItem>
+                {[...views,...beforeCheckIn].map(v=><SelectItem key={v} value={v}>{v==='Live'?'Active & upcoming':v}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-4">
-            {guests
-              .filter((guest) => {
+            {!visible.length && desk && <p className="py-6 text-center text-muted-foreground">No matching records</p>}
+            {visible.map((guest) => {
                 const booking = guest.currentBooking
-                const isCheckedOut = booking?.status === 'checked-out' || booking?.status === 'completed'
-                const matchesSearch =
-                  guest.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                  guest.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                  guest.phone?.includes(searchTerm) ||
-                  booking?.rooms?.room_number?.toLowerCase().includes(searchTerm.toLowerCase())
-
-                if (!matchesSearch) return false
-
-                if (filterStatus === 'active') return booking?.status === 'checked-in'
-                if (filterStatus === 'history') return isCheckedOut
-
-                return filterStatus === 'all' || booking?.status === filterStatus
-              })
-              .map((guest) => {
-                const booking = guest.currentBooking
+                const item = booking && queue.get(booking.id)
                 const room = booking?.rooms
                 const payment = booking && paymentLabel(booking.payment_status, booking.status)
                 const arriving = booking && beforeCheckIn.includes(booking.status)
 
                 return (
                   <motion.div
-                    key={guest.id}
+                    key={booking?.id ?? guest.id}
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     className="p-6 border border-gray-200 dark:border-neutral-800 rounded-lg cursor-pointer bg-white dark:bg-neutral-950 hover:bg-gray-50 dark:hover:bg-neutral-900 hover:border-gray-300 dark:hover:border-neutral-700 hover:shadow-md dark:hover:shadow-lg dark:hover:shadow-black/40 transition-all duration-200"
                     onClick={() => handleViewGuest(guest)}
                   >
-                    <div className="flex items-start justify-between">
+                    <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                       <div className="flex items-start space-x-4 flex-1">
 
                         <div className="bg-blue-100 dark:bg-blue-900/30 rounded-full w-12 h-12 flex items-center justify-center flex-shrink-0">
@@ -541,7 +435,7 @@ export default function GuestsPage() {
                           </div>
 
                           {booking && (
-                            <div className="grid grid-cols-3 gap-6 mt-4">
+                            <div className="grid grid-cols-2 gap-3 mt-4 xl:grid-cols-3">
 
                               <div>
                                 <p className="text-sm font-medium mb-1 text-gray-900 dark:text-gray-100">Dates</p>
@@ -585,16 +479,22 @@ export default function GuestsPage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-col items-end gap-2 ml-4">
+                      <div className="flex flex-col items-end gap-2 lg:max-w-[45%]">
                         {booking && <div className="flex flex-wrap justify-end gap-2">
                           <BookingBadge status={booking.status} />
                           <Badge variant="outline" className={payment === 'Unpaid' ? 'bg-red-800 text-white' :
                             payment === 'Paid' ? 'bg-emerald-700 text-white' : 'bg-slate-600 text-white'}>{payment}</Badge>
                         </div>}
 
-                        {booking?.auto_cancelled_at && booking.status === 'cancelled' && (
-                          <span className="text-sm text-muted-foreground">Auto-cancelled · No-show</span>
-                        )}
+                        {item && booking && <>
+                          <span className="text-sm font-semibold">{item.stage==='Due Out' ? 'Due Out '+desk?.policy.departure+' · grace ends' : item.stage==='In House'?'Checkout grace ends':item.stage} · {new Date(item.deadline).toLocaleString('en-GB',{timeZone:'Asia/Makassar',dateStyle:'short',timeStyle:'short'})}</span>
+                          <span className="text-sm text-muted-foreground">Room paid {formatCurrency(item.paid)} · Held {formatCurrency(item.held)} · Due {formatCurrency(item.outstanding+item.extras)}</span>
+                          {(booking.status==='checked-in' || item.stage==='No-show review') && <StayActions id={booking.id} end={booking.check_out} stage={item.stage}
+                            nightly={Number(booking.room_rate)+(booking.breakfast_included ? Number(booking.breakfast_pax)*Number(booking.breakfast_price) : 0)}
+                            fee={desk?.policy.fee ?? 0} late={!!booking.late_until} refresh={fetchGuests} />}
+                        </>}
+                        {booking?.status==='no_show' && <span className="text-sm">{booking.auto_cancelled_at?'Automatic':'Verified by staff · Review payments'}</span>}
+                        {!booking && <span className="text-sm">{guest.stays?.filter(r=>r.status==='checked-out').length} completed stays · {guest.stays?.length} reservations</span>}
                         {booking && booking.status === 'pending' &&
                           booking.check_in <= hotelDay() && booking.check_out > hotelDay() &&
                           (booking.payment_status === 'pending' && (
@@ -628,7 +528,7 @@ export default function GuestsPage() {
                               {arriving ? 'Check In' : 'Check Out Guest'}
                             </Button>
                           )}
-                          {booking && (
+                          {booking && item?.stage!=='No-show review' && (booking.status !== 'cancelled' || booking.check_out > hotelDay()) && (
                             <BookingActions
                               bookingId={booking.id}
                               status={booking.status}
@@ -639,6 +539,8 @@ export default function GuestsPage() {
                           <Button
                             variant="outline"
                             size="sm"
+                            aria-label="Edit guest"
+                            disabled={guest.id.startsWith('legacy-')}
                             onClick={(e) => {
                               e.stopPropagation()
                               handleEditGuest(guest)
@@ -650,7 +552,7 @@ export default function GuestsPage() {
                             variant="destructive"
                             size="sm"
                             aria-label="Delete guest"
-                            disabled={!!guest.user_id}
+                            disabled={!!guest.user_id || !!guest.stays?.length}
                             title={guest.user_id ? 'Linked to a verified guest account' : 'Delete guest'}
                             onClick={(e) => {
                               e.stopPropagation()
@@ -742,7 +644,12 @@ export default function GuestsPage() {
               </TabsContent>
 
               <TabsContent value="booking" className="space-y-4 mt-4">
-                {currentGuest.currentBooking ? (
+                {currentGuest.stays?.length && !currentGuest.currentBooking ? currentGuest.stays.map(stay=>(
+                  <button key={stay.id} className="flex flex-wrap items-center justify-between w-full rounded-lg border p-3 gap-2 hover:bg-muted" onClick={()=>setCurrentGuest({...currentGuest,currentBooking:stay,payments:stay.payments})}>
+                    <span>{stay.check_in} – {stay.check_out} · Room {stay.rooms?.room_number}</span>
+                    <BookingBadge status={stay.status}/>
+                  </button>
+                )) : currentGuest.currentBooking ? (
                   <div className="bg-muted/50 p-6 rounded-lg space-y-4">
                     <div className="flex items-center justify-between">
                       <div>

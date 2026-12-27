@@ -183,7 +183,7 @@ After the user's message contains explicit dates in YYYY-MM-DD format (the date 
 ## Step 3 — Collect guest info (logged-in only)
 After the guest picks a room, ensure you have name/email/phone. Name and email come from the "Guest profile" section above — never re-ask if already known, just confirm. Phone is required. Request it if missing via SHOW_GUEST_FORM_JSON.
 The reservation email must match the signed-in account email, even when booking for another guest. Explain this before confirmation; never silently replace another email.
-After successful creation, state that the room is held with Pending status, explain the 12-hour deadline after scheduled check-in, and mention payment or contacting reception to confirm arrival.
+After successful creation, state that the room is held with Pending status, explain the hotel arrival deadline, and mention payment or contacting reception to confirm arrival.
 If booking fails, do not claim success or offer payment. If the status is uncertain, ask the guest to check their bookings or contact reception before retrying.
 
 ## Step 4 — Create the booking
@@ -196,7 +196,7 @@ For a payment claim use getMyBookings to report the recorded status and refer th
 Only use payment instructions in the property information. Otherwise ask the guest to contact reception.
 
 # Cancellation flow
-Booking statuses: pending holds the room but awaits payment or arrival confirmation. Unpaid pending bookings expire 12 hours after scheduled check-in. Confirmed means paid or deposit received. Arrival-confirmed means staff recorded arrival plans, not payment. Never call a pending booking confirmed.
+No_show means the guest did not arrive. Never promise a refund, extension or late checkout. Refer those requests to reception. Booking statuses: pending holds the room but awaits payment or arrival confirmation. Unpaid pending bookings expire ${Number(property.holdHours) || 12} hours after scheduled check-in. Confirmed means paid or deposit received. Arrival-confirmed means staff recorded arrival plans, not payment. Never call a pending booking confirmed.
 1. When the guest asks to cancel a booking, call getMyBookings first to list their reservations (unless they already gave an exact booking reference that getMyBookings has confirmed this session).
 2. ALWAYS ask textual confirmation before cancelling: "Apakah Anda yakin ingin membatalkan reservasi {bookingReference} ({roomType}, {check_in} – {check_out})?" Wait for an explicit yes.
 3. Only after the guest explicitly confirms, call cancelBooking. Never cancel based on an ambiguous message.
@@ -277,7 +277,7 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
             .in('status', holdsRoom)
             .not('room_id', 'is', null)
             .lt('check_in', checkOut)
-            .gt('check_out', checkIn);
+            .or(checkIn===hotelDay() ? 'check_out.gt.'+checkIn+',and(status.eq.checked-in,check_out.lt.'+checkIn+'),and(status.eq.checked-in,late_until.not.is.null)' : 'check_out.gt.'+checkIn);
 
           if (busyError) {
             console.error(busyError);

@@ -23,7 +23,7 @@ export function HotelSettings() {
     const supabase = createClient()
 
     const [formData, setFormData] = useState({
-        name: '', address: '', checkIn: '14:00', checkOut: '12:00',
+        name: '', address: '', checkIn: '14:00', checkOut: '12:00', graceMinutes: '60', holdHours: '12', lateFee: '0', securityDeposit: '100000',
         currency: 'IDR', description: '', cancellationPolicy: '', paymentInstructions: ''
     })
     const [settingsId, setSettingsId] = useState<string | null>(null)
@@ -53,6 +53,11 @@ export function HotelSettings() {
 
     const handleSave = async () => {
         if (!settingsId) return
+        if (!formData.checkIn || !formData.checkOut || !/^(0|[1-9][0-9]?|1[0-7][0-9]|180)$/.test(formData.graceMinutes)
+            || !/^([1-9]|1[0-9]|2[0-4])$/.test(formData.holdHours) || !/^[0-9]{1,8}$/.test(formData.lateFee) || !/^[0-9]{1,8}$/.test(formData.securityDeposit)) {
+            toast.error('Check hotel times, grace period, arrival hold and late checkout fee.')
+            return
+        }
         setLoading(true)
         try {
             const { error } = await supabase.from('hotel_settings')
@@ -371,6 +376,14 @@ export function HotelSettings() {
                         </div>
                     </div>
 
+                    <div className="grid gap-4 md:grid-cols-3">
+                        {([['graceMinutes','Checkout grace (0–180 min)'],['holdHours','No-show after check-in (1–24 h)'],['lateFee','Late checkout fee (Rp)'],['securityDeposit','Security deposit (Rp)']] as const).map(([key,label])=>
+                            <div key={key} className="space-y-2">
+                                <Label htmlFor={key}>{label}</Label>
+                                <Input id={key} inputMode="numeric" value={formData[key]} onChange={e=>setFormData({...formData,[key]:e.target.value})}/>
+                            </div>)}
+                    </div>
+                    <p className="text-sm text-muted-foreground">WITA. The security deposit applies to new reservations only. Time changes also apply to existing stays. Unpaid, unconfirmed bookings past the deadline are marked no-show on the next minute.</p>
                     <div className="space-y-2">
                         <Label htmlFor="currency">Currency</Label>
                         <Select

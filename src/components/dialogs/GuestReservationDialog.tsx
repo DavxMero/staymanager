@@ -1,6 +1,7 @@
 "use client"
 
-import { settleStay } from '@/app/occupancy/settlement'
+import { toast } from 'sonner'
+import { currentDeposit, settleStay } from '@/app/occupancy/settlement'
 import { hotelDay, SECURITY_DEPOSIT } from '@/lib/stays'
 import { useCallback, useState, useEffect } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
@@ -64,7 +65,10 @@ export function GuestReservationDialog({
   const [initialPayment, setInitialPayment] = useState<number | null>(null)
 
   const BREAKFAST_RATE = 50000
-  const DEPOSIT_AMOUNT = SECURITY_DEPOSIT
+  const [DEPOSIT_AMOUNT,setDeposit] = useState(SECURITY_DEPOSIT)
+  useEffect(()=>{
+    if (open) void currentDeposit().then(setDeposit).catch(()=>toast.error('Check deposit policy before payment'))
+  },[open])
 
   const room = rooms.find(r => r.id === selectedRoom)
   const numberOfNights = checkInDate && checkOutDate ? Math.max(0, differenceInCalendarDays(checkOutDate, checkInDate)) : 0
@@ -443,6 +447,9 @@ export function GuestReservationDialog({
                         readOnly={mode === 'walkin'}
                         onChange={(e) => setInitialPayment(Number(e.target.value))}
                       />
+                      {mode!=='walkin' && <p className="text-xs text-muted-foreground">
+                        Room advance {formatCurrency(Math.min(paymentAmount,roomTotal+breakfastTotal))} · Refundable deposit {formatCurrency(Math.max(0,paymentAmount-roomTotal-breakfastTotal))}
+                      </p>}
                     </div>
                   </div>
                 </div>

@@ -1,4 +1,3 @@
-import { holdsRoom } from '@/lib/booking-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
@@ -215,12 +214,12 @@ export async function DELETE(request: NextRequest) {
       .from('reservations')
       .select('id')
       .eq('guest_id', id)
-      .in('status', holdsRoom)
+      .limit(1)
 
     if (lookupError) throw lookupError
     if (reservations && reservations.length > 0) {
       return NextResponse.json(
-        { success: false, error: 'Cannot delete guest with active reservations' },
+        { success: false, error: 'Cannot delete a guest with reservation history' },
         { status: 400 }
       )
     }

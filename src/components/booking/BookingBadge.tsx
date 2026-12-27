@@ -6,6 +6,7 @@ const colors: Record<string, string> = {
   confirmed: 'bg-blue-700 text-white',
   'arrival-confirmed': 'bg-violet-700 text-white',
   'checked-in': 'bg-emerald-700 text-white',
+  no_show: 'bg-orange-900 text-white',
   cancelled: 'bg-red-800 text-white',
 }
 

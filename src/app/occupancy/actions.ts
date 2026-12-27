@@ -15,9 +15,9 @@ export async function adminFetchCalendarReservations(startDateStr: string, endDa
     const { data, error } = await supabaseAdmin
         .from('reservations')
         .select('id, room_id, guest_id, guest_name, guest_phone, guest_email, check_in, check_out, actual_check_in, actual_check_out, status, payment_status, total_amount, room_rate')
-        .gte('check_out', startDateStr)
+        .or('check_out.gte.'+z.string().date().parse(startDateStr)+',status.eq.checked-in')
         .lte('check_in', endDateStr)
-        .not('status', 'eq', 'cancelled')
+        .not('status','in','("cancelled","no_show")')
         
     if (error) {
         console.error("Admin fetch calendar error:", error)
@@ -127,7 +127,7 @@ export async function adminFetchCancelledReservations(roomId: string | number) {
         .from('reservations')
         .select('*')
         .eq('room_id', roomId)
-        .eq('status', 'cancelled')
+        .eq('status', 'cancelled').gt('check_out',hotelDay())
         .order('check_in', { ascending: true })
         .limit(5)
 

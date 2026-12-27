@@ -1,3 +1,4 @@
+import { hotelDay } from '@/lib/stays'
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { canManageBookings, getServerUserContext, ownsReservation } from '@/lib/auth/server-permissions';
@@ -22,7 +23,7 @@ export async function POST(
 
         const { data: reservation } = await supabase
             .from('reservations')
-            .select('id, status, guest_email, payment_status, auto_cancelled_at')
+            .select('id, status, guest_email, payment_status, auto_cancelled_at, check_out')
             .eq('id', id)
             .maybeSingle();
 
@@ -45,6 +46,7 @@ export async function POST(
             );
         }
 
+        if (reservation.check_out <= hotelDay()) return NextResponse.json({ error: 'Tanggal reservasi sudah lewat. Buat reservasi baru.' }, { status: 400 });
         if (!staff && reservation.auto_cancelled_at) {
             return NextResponse.json({ error: 'Hubungi resepsionis untuk memulihkan pemesanan yang melewati batas check-in.' }, { status: 403 });
         }
@@ -65,7 +67,7 @@ export async function POST(
                 updated_at: new Date().toISOString(),
             })
             .eq('id', id)
-            .eq('status', 'cancelled');
+            .eq('status', 'cancelled').gt('check_out',hotelDay());
         if (!staff) change.is('auto_cancelled_at', null).eq('payment_status', 'pending').eq('guest_email', reservation.guest_email);
         const { data: updated, error } = await change.select().maybeSingle();
 

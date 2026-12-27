@@ -33,7 +33,7 @@ begin
   update public.reservations set payment_status='pending' where id=booking;
   assert stay_private.cancel_missed_arrivals(deadline)=1;
   assert stay_private.cancel_missed_arrivals(deadline)=0;
-  assert exists(select from public.reservations where id=booking and status='cancelled' and auto_cancelled_at=deadline);
+  assert exists(select from public.reservations where id=booking and status='no_show' and auto_cancelled_at=deadline);
   day := (now() at time zone 'Asia/Makassar')::date;
   select (public.chat_create_booking(room,jsonb_build_object('name','Test','phone','0800000000','email','arrival@example.test',
     'rate',300000,'checkIn',day,'checkOut',day+1,'adults',1,'children',0,'breakfast',0))->'stay'->>'id')::uuid into booking;

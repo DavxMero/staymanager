@@ -53,7 +53,7 @@ import { adminFetchCalendarReservations, adminFetchGuestHistory, adminFetchActiv
 import { beforeCheckIn, bookingLabel, holdsRoom } from '@/lib/booking-status'
 import { BookingBadge } from '@/components/booking/BookingBadge'
 import { BookingActions } from "@/components/booking/BookingActions"
-import { getBalance, settleStay } from './settlement'
+import { currentDeposit, getBalance, settleStay } from './settlement'
 import { checkinDue, checkoutAmounts, hotelDay, SECURITY_DEPOSIT } from '@/lib/stays'
 import { toast } from 'sonner'
 import { useBranding } from '@/lib/hooks/useBranding'
@@ -826,7 +826,12 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
   const [paymentSuccess, setPaymentSuccess] = useState(false)
   const [invoiceData, setInvoiceData] = useState<ArrivalReceipt | null>(null)
 
-  const DEPOSIT_AMOUNT = SECURITY_DEPOSIT
+  const [walkInDeposit,setWalkInDeposit] = useState(SECURITY_DEPOSIT)
+  const [bookedDeposit,setBookedDeposit] = useState(SECURITY_DEPOSIT)
+  const DEPOSIT_AMOUNT = isWalkIn ? walkInDeposit : bookedDeposit
+  useEffect(()=>{
+    if (open) void currentDeposit().then(setWalkInDeposit).catch(()=>toast.error('Check deposit policy before payment'))
+  },[open])
 
   const [walkInName, setWalkInName] = useState("")
   const [walkInPhone, setWalkInPhone] = useState("")
@@ -853,6 +858,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
     setExistingPayments(data || [])
     setTotalPaidAmount(balance.paid)
     setHeldDeposit(balance.held)
+    setBookedDeposit(balance.requiredDeposit ?? SECURITY_DEPOSIT)
     setBalanceDue(checkinDue(balance))
   }, [])
 
@@ -2621,10 +2627,12 @@ export default function OccupancyPage() {
                             : r.check_out;
                           const co = new Date(effectiveCheckOutRaw); co.setHours(0,0,0,0);
                           if (isNaN(ci.getTime()) || isNaN(co.getTime())) return false;
+                          if (r.status==='checked-in' && r.check_out<hotelDay()) return d>=ci && format(d,'yyyy-MM-dd')<=hotelDay()
                           return d >= ci && d <= co;
                         })
                         const statusPriority: Record<string, number> = { 'checked-in': 0, 'overdue': 1, 'pending': 2, 'arrival-confirmed': 2, 'confirmed': 2, 'checked-out': 3 }
-                        const reservation = matchingReservations.sort((a, b) => (statusPriority[a.status] ?? 99) - (statusPriority[b.status] ?? 99))[0] || null
+                        const matched = matchingReservations.sort((a, b) => (statusPriority[a.status] ?? 99) - (statusPriority[b.status] ?? 99))[0] || null
+                        const reservation = matched?.status==='checked-in' && matched.check_out < hotelDay() ? {...matched,status:'overdue'} : matched
 
                         return (
                           <div 

@@ -6,6 +6,7 @@ export function hotelDay(date = new Date()) {
 }
 
 export interface Balance {
+  requiredDeposit?: number
   paid: number
   held: number
   outstanding: number
@@ -13,7 +14,7 @@ export interface Balance {
 }
 
 export function checkinDue(balance: Balance) {
-  return Math.max(0, balance.outstanding + SECURITY_DEPOSIT - balance.held)
+  return Math.max(0, balance.outstanding + (balance.requiredDeposit ?? SECURITY_DEPOSIT) - balance.held)
 }
 
 export function checkoutAmounts(charges: number, held: number, refund: boolean, cash = 0) {

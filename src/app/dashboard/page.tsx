@@ -53,7 +53,13 @@ export default async function DashboardPage() {
     active: safeStaffRes.filter(member => member.is_active).length
   }
 
+  const desk = hasPermission(ctx,'guests') ? (await serviceClient.rpc('desk_overview')).data : null
+  const attention = desk?.queue?.filter((row: {stage:string})=>['Overdue','Due Out','No-show review'].includes(row.stage)).length ?? 0
   return (
+    <>
+    {attention>0 && <a href="/guests" className="block rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm font-medium text-amber-950 dark:bg-amber-950 dark:text-amber-100">
+      Front desk · {attention} departures or missed arrivals to review →
+    </a>}
     <DashboardClient
       initialRooms={safeRooms}
       initialReservations={safeReservations}
@@ -65,5 +71,6 @@ export default async function DashboardPage() {
       canManageRooms={hasPermission(ctx, 'rooms')}
       brandingName={hotel?.brand_name || "StayManager"}
     />
+    </>
   )
 }

@@ -33,11 +33,21 @@ async function authorize() {
   return ctx
 }
 
+export async function currentDeposit(): Promise<number> {
+  await authorize()
+  const { data,error } = await serviceClient.from('hotel_settings').select('property_info').limit(1).single()
+  if (error) throw new Error('Unable to load policy')
+  const amount = String(data.property_info?.securityDeposit)
+  return /^[0-9]{1,8}$/.test(amount) ? Number(amount) : 100000
+}
+
 export async function getBalance(id: string): Promise<Balance> {
   await authorize()
   const { data, error } = await serviceClient.rpc('stay_balance', { p_id: z.string().uuid().parse(id) }).single()
   if (error || !data) throw new Error('Unable to load current balance')
-  return data as Balance
+  const { data: stay } = await serviceClient.from('reservations').select('required_deposit').eq('id',id).single()
+  if (!stay) throw new Error('Unable to verify deposit requirement')
+  return { ...data, requiredDeposit: stay.required_deposit } as Balance
 }
 
 export async function settleStay(input: z.input<typeof settlement>) {
