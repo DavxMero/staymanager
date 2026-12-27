@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://fixture.supabase.invalid
@@ -35,7 +35,7 @@ jobs:
           docker exec pilot-db pg_dump -U postgres --no-publications postgres | docker exec -i pilot-db psql -X -v ON_ERROR_STOP=1 -U postgres -q recovered
           docker exec -i pilot-db psql -X -v ON_ERROR_STOP=1 -U postgres -q recovered < tests/till.sql
       - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: google-chrome --version
       - run: pnpm test:roles
         env:
-          TEST_BROWSER: chromium
+          TEST_BROWSER: chrome
