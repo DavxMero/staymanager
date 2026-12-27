@@ -140,7 +140,7 @@ export default function RolesManagementPage() {
                 .from('user_roles')
                 .delete()
                 .eq('user_id', userId)
-                .eq('role_id', roleId);
+                .eq('role_id', roleId).select('role_id').single();
 
             if (error) throw error;
 

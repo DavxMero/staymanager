@@ -632,6 +632,8 @@ export default function GuestsPage() {
                             variant="destructive"
                             size="sm"
                             aria-label="Delete guest"
+                            disabled={!!guest.user_id}
+                            title={guest.user_id ? 'Linked to a verified guest account' : 'Delete guest'}
                             onClick={(e) => {
                               e.stopPropagation()
                               handleDeleteGuest(guest)
@@ -943,6 +945,7 @@ export default function GuestsPage() {
                   <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                   <Input
                     id="email"
+                    readOnly={!!currentGuest?.user_id}
                     type="email"
                     className="pl-10"
                     value={email}

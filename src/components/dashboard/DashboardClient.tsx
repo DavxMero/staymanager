@@ -80,6 +80,8 @@ interface DashboardClientProps {
   initialStaffCount: { total: number; active: number }
   userName: string
   isGuest: boolean
+  canViewReports: boolean
+  canManageRooms: boolean
   brandingName: string
 }
 
@@ -100,6 +102,8 @@ export function DashboardClient({
   initialStaffCount,
   userName,
   isGuest,
+  canViewReports,
+  canManageRooms,
   brandingName
 }: DashboardClientProps) {
   const supabase = createClient()
@@ -391,7 +395,7 @@ export function DashboardClient({
                       Quick Check-in
                     </Link>
                   </Button>
-                  <Button
+                  {canViewReports && <Button
                     asChild
                     className="rounded-full px-6 py-5 text-sm font-semibold shadow-lg bg-[#002f6f] hover:bg-[#001d47] text-white"
                     style={{ fontFamily: 'var(--font-plus-jakarta)' }}
@@ -400,7 +404,7 @@ export function DashboardClient({
                       <ClipboardList className="mr-2 h-4 w-4" />
                       View Daily Briefing
                     </Link>
-                  </Button>
+                  </Button>}
                 </div>
               )}
             </div>
@@ -468,7 +472,7 @@ export function DashboardClient({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               
               <motion.div variants={itemVariants} className="h-full">
-                <Link href={isGuest ? "/chatbot" : "/rooms"} className="block h-full">
+                <Link href={isGuest ? "/chatbot" : canManageRooms ? "/rooms" : "/occupancy"} className="block h-full">
                   <div className="p-6 h-full rounded-2xl bg-white dark:bg-[#1c1f26] shadow-[0_2px_12px_rgba(0,47,111,0.04)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.2)] hover:shadow-lg transition-all duration-300 cursor-pointer group" style={{ minHeight: '160px' }}>
                     <div className="flex items-start justify-between mb-4">
                       <div className="w-10 h-10 flex items-center justify-center rounded-[10px] bg-[#d8e2ff] dark:bg-[#1A468F]/30">
@@ -687,7 +691,7 @@ export function DashboardClient({
               >
                 Featured Room Types
               </h2>
-              {!isGuest && (
+              {!isGuest && canManageRooms && (
                 <Link
                   href="/rooms"
                   className="text-sm font-medium hover:text-[#1A468F] dark:hover:text-[#afc6ff] text-foreground/70 transition-colors flex items-center gap-1"
@@ -808,9 +812,9 @@ export function DashboardClient({
                                 </div>
 
                                 <div className="flex gap-3">
-                                  <Link href={isGuest ? '/chatbot' : '/rooms'} className="flex-1">
+                                  <Link href={isGuest ? '/chatbot' : canManageRooms ? '/rooms' : '/occupancy'} className="flex-1">
                                     <Button className="w-full h-auto rounded-full py-[16px] bg-[#1A468F] hover:bg-[#002f6f] text-white font-semibold transition-colors" style={{ fontFamily: 'var(--font-plus-jakarta)' }}>
-                                      {isGuest ? 'Ask Chatbot to Book' : 'Manage Rooms'}
+                                      {isGuest ? 'Ask Chatbot to Book' : canManageRooms ? 'Manage Rooms' : 'View Occupancy'}
                                     </Button>
                                   </Link>
                                 </div>

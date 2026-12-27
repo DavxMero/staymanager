@@ -29,6 +29,7 @@ export async function getServerUserContext(request?: Request): Promise<ServerUse
         }
     }
 
+    if (authHeader && !userId) return null;
     if (!userId) {
         try {
             const ssr = await createServerSupabase();
@@ -43,11 +44,12 @@ export async function getServerUserContext(request?: Request): Promise<ServerUse
 
     if (!userId) return null;
 
-    const { data: userRoles } = await serviceClient
+    const { data: userRoles, error } = await serviceClient
         .from('user_roles')
         .select('role:roles(name, permissions)')
         .eq('user_id', userId);
 
+    if (error) return null;
     const roles: string[] = [];
     const permissions = new Set<string>();
     for (const ur of (userRoles ?? []) as unknown as Array<{ role: { name: string; permissions: string[] | null } | null }>) {

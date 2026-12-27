@@ -20,6 +20,7 @@ export async function GET(request: NextRequest) {
       .order('created_at', { ascending: false })
 
     if (!hasPermission(ctx, 'guests', 'occupancy', 'operations')) {
+      if (!ctx.email || !ctx.roles.includes('guest')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       const { data: guest, error } = await supabaseAdmin.from('guests').select('id').eq('user_id', ctx.userId).maybeSingle()
       if (error || !guest) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       query = query.eq('guest_id', guest.id)
@@ -76,7 +77,8 @@ export async function POST(request: NextRequest) {
       notes
     } = body
 
-    const staff = hasPermission(ctx, 'guests', 'occupancy', 'operations', 'staff')
+    const staff = hasPermission(ctx, 'guests', 'occupancy', 'operations')
+    if (!staff && (!ctx.email || !ctx.roles.includes('guest'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     if (!staff || body.service_id) {
       if (!reservation_id || !Number.isSafeInteger(body.service_id) || body.service_id < 1 || !Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 100) {
         return NextResponse.json({ error: 'Select a service and an active stay' }, { status: 400 })

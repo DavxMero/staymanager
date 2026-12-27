@@ -63,13 +63,13 @@ export function useGuestReservation(): GuestReservationState {
             room_id,
             check_in,
             check_out,
-            rooms (number)
+            room_number
           `)
           .eq('guest_id', guestData.id)
           .eq('status', 'checked-in')
           .order('created_at', { ascending: false })
           .limit(1)
-          .single<{ id: string; guest_id: string; room_id: string; check_in: string; check_out: string; rooms: { number: string } | null }>();
+          .single<{ id: string; guest_id: string; room_id: string; check_in: string; check_out: string; room_number: string | null }>();
 
         if (reservationError || !reservationData) {
           if (isMounted) {
@@ -87,7 +87,7 @@ export function useGuestReservation(): GuestReservationState {
             reservation_id: reservationData.id,
             guest_id: reservationData.guest_id,
             room_id: reservationData.room_id,
-            room_number: reservationData.rooms?.number || 'Unknown',
+            room_number: reservationData.room_number || 'Unknown',
             check_in: reservationData.check_in,
             check_out: reservationData.check_out,
             loading: false,

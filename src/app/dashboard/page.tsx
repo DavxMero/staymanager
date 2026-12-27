@@ -13,11 +13,16 @@ export default async function DashboardPage() {
 
   const ctx = await getServerUserContext()
   if (!ctx) redirect('/login')
-  if (!hasPermission(ctx, 'dashboard')) redirect('/chatbot')
+  if (!hasPermission(ctx, 'dashboard')) {
+    if (hasPermission(ctx, 'housekeeping')) redirect('/housekeeping')
+    if (hasPermission(ctx, 'billing')) redirect('/financial')
+    if (hasPermission(ctx, 'reports')) redirect('/reports')
+    redirect('/chatbot')
+  }
 
   const [{ data: profile }, { data: hotel }] = await Promise.all([
     supabase.from('profiles').select('full_name').or(`user_id.eq.${ctx.userId},id.eq.${ctx.userId}`).limit(1).maybeSingle(),
-    supabase.from('hotel_settings').select('brand_name').limit(1).maybeSingle(),
+    serviceClient.from('hotel_settings').select('brand_name').limit(1).maybeSingle(),
   ])
 
   const [
@@ -56,6 +61,8 @@ export default async function DashboardPage() {
       initialStaffCount={staffCount}
       userName={profile?.full_name || ctx.email?.split("@")[0] || "Staff"}
       isGuest={false}
+      canViewReports={hasPermission(ctx, 'reports')}
+      canManageRooms={hasPermission(ctx, 'rooms')}
       brandingName={hotel?.brand_name || "StayManager"}
     />
   )

@@ -8,7 +8,6 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { PageTransition } from "@/components/page-transition";
 import { Toaster } from "sonner";
 import { BrandingProvider } from "@/lib/hooks/useBranding";
-import { RouteGuard } from "@/components/route-guard";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -81,9 +80,7 @@ export default function RootLayout({
                 <GlobalSidebarTrigger className="ml-4 mt-4" />
                 <div className="p-4">
                   <PageTransition>
-                    <RouteGuard>
-                      {children}
-                    </RouteGuard>
+                    {children}
                   </PageTransition>
                 </div>
               </main>

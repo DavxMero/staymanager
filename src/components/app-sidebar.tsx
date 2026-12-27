@@ -12,6 +12,7 @@ import {
   Users,
   UserCog,
   ConciergeBell,
+  ClipboardCheck,
   BedDouble,
   Package,
 } from "lucide-react"
@@ -49,6 +50,8 @@ import {
 import { Badge } from "@/components/ui/badge"
 
 const PERMISSION_MAP: Record<string, string> = {
+  'Dashboard': 'dashboard',
+  'Housekeeping': 'housekeeping',
   'Rooms': 'rooms',
   'Occupancy': 'occupancy',
   'Guest Management': 'guests',
@@ -71,6 +74,11 @@ const items = [
     title: "Rooms",
     url: "/rooms",
     icon: Building,
+  },
+  {
+    title: "Housekeeping",
+    url: "/housekeeping",
+    icon: ClipboardCheck,
   },
   {
     title: "Occupancy",
@@ -137,15 +145,17 @@ export function AppSidebar() {
       if (user) {
         const { data: userRolesData } = await supabase
           .from('user_roles')
-          .select('role:roles(name, display_name)')
+          .select('role:roles(name, display_name, permissions)')
           .eq('user_id', user.id)
-          .returns<{ role: { name: string; display_name: string } }[]>()
+          .returns<{ role: { name: string; display_name: string; permissions: string[] } }[]>()
 
         if (userRolesData) {
           setUserRoles(userRolesData.map((ur) => ur.role.display_name))
 
-          const isGuestOnly = userRolesData.length === 1 && userRolesData[0]?.role?.name === 'guest'
-          if (isGuestOnly) {
+          const staffAccess = userRolesData.some(({ role }) =>
+            role.permissions?.some(p => ['*', 'occupancy', 'guests', 'operations'].includes(p))
+          )
+          if (!staffAccess) {
             const { data: guestData } = await supabase
               .from('guests')
               .select('id')
@@ -193,8 +203,8 @@ export function AppSidebar() {
     if (permissions.includes('*')) return items
 
     return items.filter(item => {
-      if (item.title === 'Guest Facilities' && !isGuestCheckedIn) {
-        return false
+      if (item.title === 'Guest Facilities') {
+        return isGuestCheckedIn && ['occupancy', 'guests', 'operations', 'my_bookings'].some(p => permissions.includes(p))
       }
 
       const requiredPermission = PERMISSION_MAP[item.title]
@@ -301,7 +311,7 @@ export function AppSidebar() {
                     Profile Settings
                   </Link>
                 </DropdownMenuItem>
-                {hasPermission(permissions, 'settings') && (
+                {hasPermission(permissions, '*') && (
                   <DropdownMenuItem asChild>
                     <Link href="/roles" className="cursor-pointer">
                       <UserCog className="mr-2 h-4 w-4" />

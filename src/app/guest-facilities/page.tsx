@@ -76,7 +76,7 @@ export default function GuestFacilitiesPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>("all")
 
   const { permissions, roles } = usePermissions()
-  const isGuest = roles.length === 1 && roles.includes('guest')
+  const isGuest = roles.includes('guest') && !permissions.some(p => ['*', 'occupancy', 'guests', 'operations'].includes(p))
   const guestReservation = useGuestReservation()
   const canManageServices = !isGuest && (permissions.includes('*') ||
     permissions.includes('operations') ||
@@ -122,17 +122,17 @@ export default function GuestFacilitiesPage() {
           guest_name,
           guest_id,
           room_id,
-          rooms (number)
+          room_number
         `)
         .eq('status', 'checked-in')
-        .returns<{ id: string; guest_name: string; guest_id: string; room_id: string; rooms: { number: string } | null }[]>()
+        .returns<{ id: string; guest_name: string; guest_id: string; room_id: string; room_number: string | null }[]>()
 
       if (guestsError) throw guestsError
 
       const formattedGuests = guestsData?.map((g) => ({
         reservation_id: g.id,
         guest_name: g.guest_name,
-        room_number: g.rooms?.number || '?',
+        room_number: g.room_number || '?',
         guest_id: g.guest_id,
         room_id: g.room_id
       })) || []

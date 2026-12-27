@@ -229,6 +229,10 @@ export async function DELETE(request: NextRequest) {
       .delete()
       .eq('id', id).select('id').maybeSingle()
 
+    if (error?.code === '23514' || error?.code === '23503') {
+      return NextResponse.json({ success: false, error: 'Guest has a linked account or active stay' }, { status: 409 })
+    }
+
     if (!error && !removed) {
       return NextResponse.json({ success: false, error: 'Guest not found' }, { status: 404 })
     }

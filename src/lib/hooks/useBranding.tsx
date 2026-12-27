@@ -29,12 +29,9 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 
     const fetchBranding = useCallback(async () => {
         try {
-            const { data, error } = await supabase
-                .from('hotel_settings')
-                .select('brand_name, brand_logo_url')
-                .single()
-
-            if (error) return
+            const response = await fetch('/api/branding')
+            if (!response.ok) return
+            const data = await response.json()
 
             if (data) {
                 setBranding({
@@ -47,7 +44,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
         } finally {
             setLoading(false)
         }
-    }, [supabase])
+    }, [])
 
     const refreshBranding = useCallback(async () => {
         setLoading(true)
