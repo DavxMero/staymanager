@@ -43,6 +43,7 @@ import { PhoneInput } from "@/components/ui/phone-input"
 import { BookingActions } from "@/components/booking/BookingActions"
 import { getBalance, settleStay } from '@/app/occupancy/settlement'
 import { checkinDue, checkoutAmounts, hotelDay } from '@/lib/stays'
+import { confirmArrival } from './arrival'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
 
@@ -52,6 +53,8 @@ interface Booking {
   check_in: string
   check_out: string
   status: string
+  arrival_confirmed_at?: string | null
+  auto_cancelled_at?: string | null
   payment_status?: string
   total_amount?: number
   total_price?: number
@@ -162,6 +165,8 @@ export default function GuestsPage() {
                 check_out,
                 status,
                 payment_status,
+                arrival_confirmed_at,
+                auto_cancelled_at,
                 total_amount,
                 total_price,
                 room_rate,
@@ -585,7 +590,28 @@ export default function GuestsPage() {
                           )}
                         </div>
 
-                        <div className="flex gap-2 mt-2">
+                        {booking?.auto_cancelled_at && booking.status === 'cancelled' && (
+                          <span className="text-sm text-muted-foreground">Auto-cancelled · No-show</span>
+                        )}
+                        {booking && ['pending', 'confirmed'].includes(booking.status) &&
+                          booking.check_in <= hotelDay() && booking.check_out > hotelDay() &&
+                          (booking.arrival_confirmed_at ? (
+                            <span className="text-sm text-green-700 dark:text-green-300">Arrival confirmed</span>
+                          ) : booking.payment_status === 'pending' && (
+                            <Button variant="outline" size="sm" onClick={async (event) => {
+                              event.stopPropagation()
+                              if (!window.confirm('Has the guest confirmed arrival? This will prevent automatic cancellation.')) return
+                              try {
+                                const ok = await confirmArrival(booking.id, booking.check_in)
+                                if (ok) toast.success('Arrival confirmed')
+                                else toast.error('Booking changed or access denied')
+                              } catch {
+                                toast.error('Could not confirm arrival')
+                              }
+                              await fetchGuests()
+                            }}>Confirm arrival</Button>
+                          ))}
+                        <div className="flex flex-wrap justify-end gap-2 mt-2">
                           {(booking?.status === 'confirmed' || booking?.status === 'checked-in') && (
                             <Button
                               size="sm"

@@ -22,7 +22,7 @@ export async function POST(
 
         const { data: reservation } = await supabase
             .from('reservations')
-            .select('id, status, guest_email, payment_status')
+            .select('id, status, guest_email, payment_status, auto_cancelled_at')
             .eq('id', id)
             .maybeSingle();
 
@@ -45,6 +45,9 @@ export async function POST(
             );
         }
 
+        if (!staff && reservation.auto_cancelled_at) {
+            return NextResponse.json({ error: 'Hubungi resepsionis untuk memulihkan pemesanan yang melewati batas check-in.' }, { status: 403 });
+        }
         if (!staff && reservation.payment_status !== 'pending') {
             return NextResponse.json({ error: 'Hubungi resepsionis untuk perubahan reservasi dengan pembayaran.' }, { status: 403 });
         }
@@ -53,6 +56,9 @@ export async function POST(
             .from('reservations')
             .update({
                 status: 'confirmed',
+                ...(reservation.auto_cancelled_at ? {
+                    arrival_confirmed_at: new Date().toISOString(), arrival_confirmed_by: ctx.userId,
+                } : {}),
                 cancelled_at: null,
                 cancelled_by: null,
                 cancellation_reason: null,
@@ -60,7 +66,7 @@ export async function POST(
             })
             .eq('id', id)
             .eq('status', 'cancelled');
-        if (!staff) change.eq('payment_status', 'pending').eq('guest_email', reservation.guest_email);
+        if (!staff) change.is('auto_cancelled_at', null).eq('payment_status', 'pending').eq('guest_email', reservation.guest_email);
         const { data: updated, error } = await change.select().maybeSingle();
 
         if (error) {
