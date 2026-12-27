@@ -20,6 +20,11 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const includeInactive = searchParams.get('includeInactive') === 'true'
     
+    const ctx = await getServerUserContext(request)
+    if (!ctx) return NextResponse.json({ error:'Unauthorized' }, { status:401 })
+    if (!hasPermission(ctx,'rooms','settings') && (includeInactive || !hasPermission(ctx,'guests','occupancy'))) {
+      return NextResponse.json({error:'Forbidden'}, {status:403})
+    }
     let query = supabase
       .from('custom_room_types')
       .select('*')

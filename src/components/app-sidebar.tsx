@@ -15,6 +15,7 @@ import {
   ClipboardCheck,
   BedDouble,
   Package,
+  Wallet,
 } from "lucide-react"
 
 import {
@@ -65,6 +66,7 @@ const PERMISSION_MAP: Record<string, string> = {
 };
 
 const items = [
+  {title:'Cashier',url:'/cashier',icon:Wallet},
   {
     title: "Dashboard",
     url: "/dashboard",
@@ -207,6 +209,7 @@ export function AppSidebar() {
         return isGuestCheckedIn && ['occupancy', 'guests', 'operations', 'my_bookings'].some(p => permissions.includes(p))
       }
 
+      if (item.title==='Cashier') return permissions.includes('billing') || permissions.includes('occupancy')
       const requiredPermission = PERMISSION_MAP[item.title]
       if (!requiredPermission) return true
 

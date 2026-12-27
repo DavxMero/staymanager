@@ -1,0 +1,41 @@
+name: Pilot checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://fixture.supabase.invalid
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: fixture-only
+      SUPABASE_SERVICE_ROLE_KEY: fixture-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test:unit
+      - name: Isolated PostgreSQL checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name pilot-db --network none -e POSTGRES_PASSWORD="$(openssl rand -hex 24)" postgres:17
+          trap 'docker stop pilot-db' EXIT
+          for attempt in {1..45}; do
+            if docker exec pilot-db pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          node tests/migration-suite.mjs | docker exec -i pilot-db psql -X -v ON_ERROR_STOP=1 -U postgres -q
+          docker exec pilot-db createdb -U postgres recovered
+          docker exec pilot-db pg_dump -U postgres --no-publications postgres | docker exec -i pilot-db psql -X -v ON_ERROR_STOP=1 -U postgres -q recovered
+          docker exec -i pilot-db psql -X -v ON_ERROR_STOP=1 -U postgres -q recovered < tests/till.sql
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:roles
+        env:
+          TEST_BROWSER: chromium

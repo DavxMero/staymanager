@@ -19,11 +19,12 @@ export async function GET(request: Request) {
             }
         );
 
-        const { data: { users }, error } = await supabaseAdmin.auth.admin.listUsers();
-
-        if (error) {
-            console.error('Error fetching users:', error);
-            return NextResponse.json({ error: 'Failed to fetch users' }, { status: 500 });
+        const users: import('@supabase/supabase-js').User[] = [];
+        for (let page = 1; ; page++) {
+            const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 200 });
+            if (error) return NextResponse.json({ error: 'Failed to fetch users' }, { status: 500 });
+            users.push(...data.users);
+            if (data.users.length < 200) break;
         }
 
         const mappedUsers = users.map(user => ({

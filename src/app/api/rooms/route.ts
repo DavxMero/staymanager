@@ -1,6 +1,14 @@
+import { z } from 'zod'
 import { holdsRoom } from '@/lib/booking-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+
+const roomInput = z.object({
+  number:z.string().trim().min(1).max(50), type:z.string().trim().min(1).max(100),
+  floor:z.number().int(), base_price:z.number().positive().finite(),
+  status:z.enum(['available','maintenance','out_of_order','cleaning']),
+  images:z.array(z.string()).max(50)
+})
 
 export async function GET(request: NextRequest) {
   try {
@@ -105,7 +113,9 @@ export async function POST(request: NextRequest) {
     if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     if (!hasPermission(ctx, 'rooms')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-    const body = await request.json()
+    const parsed = roomInput.partial({floor:true,status:true,images:true}).safeParse(await request.json())
+    if (!parsed.success) return NextResponse.json({error:'Invalid room details or rate'},{status:400})
+    const body = parsed.data
 
     if (!body.number || !body.type) {
       return NextResponse.json(
@@ -132,7 +142,7 @@ export async function POST(request: NextRequest) {
       .insert([{
         number: body.number,
         type: body.type,
-        floor: body.floor || 1,
+        floor: body.floor ?? 1,
         base_price: body.base_price || 0,
         status: body.status || 'available',
         images: body.images || [],
@@ -170,7 +180,9 @@ export async function PUT(request: NextRequest) {
     if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     if (!hasPermission(ctx, 'rooms')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-    const body = await request.json()
+    const parsed = roomInput.partial().extend({id:z.string().uuid()}).safeParse(await request.json())
+    if (!parsed.success) return NextResponse.json({error:'Invalid room details or rate'},{status:400})
+    const body = parsed.data
 
     if (!body.id) {
       return NextResponse.json(
@@ -194,6 +206,7 @@ export async function PUT(request: NextRequest) {
       .select('*')
 
     if (error) {
+      if (error.code==='23514') return NextResponse.json({error:'Check occupancy and housekeeping first'},{status:409})
       console.error('Database error:', error)
       return NextResponse.json(
         { success: false, error: 'Failed to update room' },
@@ -239,12 +252,13 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    const { data: reservations } = await supabase
+    const { data: reservations,error: lookupError } = await supabase
       .from('reservations')
       .select('id')
       .eq('room_id', id)
       .in('status', holdsRoom)
 
+    if (lookupError) throw lookupError
     if (reservations && reservations.length > 0) {
       return NextResponse.json(
         { success: false, error: 'Cannot delete room with active reservations' },
@@ -252,10 +266,10 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    const { error } = await supabase
+    const { data: removed,error } = await supabase
       .from('rooms')
       .delete()
-      .eq('id', id)
+      .eq('id', id).select('id').maybeSingle()
 
     if (error) {
       console.error('Database error:', error)
@@ -265,6 +279,7 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
+    if (!removed) return NextResponse.json({error:'Room not found'},{status:404})
     return NextResponse.json({
       success: true,
       message: 'Room deleted successfully'

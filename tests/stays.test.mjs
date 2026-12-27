@@ -36,3 +36,26 @@ test('the reporting day starts at midnight in the hotel time zone', () => {
   assert.equal(hotelDay(new Date('2025-12-31T15:59:59Z')), '2025-12-31')
   assert.equal(hotelDay(new Date('2025-12-31T16:00:00Z')), '2026-01-01')
 })
+
+const { receiptIncome, csvCell, printText } = await import('../src/lib/finance-controls.ts')
+test('separates identified legacy deposits and explicit deposits only once',()=>{
+  const combined={amount:350000,notes:'Check-in payment - Room A',reservation:{status:'checked-in',total_amount:250000,required_deposit:100000}}
+  assert.equal(receiptIncome(combined),250000)
+  assert.equal(receiptIncome({...combined,deposit_component:100000}),250000)
+  assert.equal(receiptIncome({...combined,notes:null}),350000)
+  assert.equal(checkinDue({outstanding:1000,held:0,requiredDeposit:0}),1000)
+})
+test('export treats external text as data and preserves negative numbers',()=>{
+  assert.equal(csvCell('=1+2'),"'=1+2")
+  assert.equal(csvCell(-5),'-5')
+  assert.equal(csvCell('A,"B"'),'"A,""B"""')
+  assert.equal(printText('A & <B>'),'A &amp; &lt;B&gt;')
+})
+
+test('large reports collect every page and reject incomplete totals',async()=>{
+  const {readPages}=await import('../src/lib/read-pages.ts')
+  const rows=Array.from({length:1201},(_,i)=>i)
+  const result=await readPages({range:async(a,b)=>({data:rows.slice(a,b+1),error:null})})
+  assert.deepEqual(result.data,rows)
+  await assert.rejects(readPages({range:async(a,b)=>({data:rows.slice(a,b+1),error:a ? Error('offline'):null})}),/offline/)
+})

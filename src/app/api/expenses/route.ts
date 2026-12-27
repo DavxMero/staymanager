@@ -150,7 +150,7 @@ export async function PUT(request: NextRequest) {
     const { data, error } = await supabase
       .from('expenses')
       .update(updateData)
-      .eq('id', id)
+      .eq('id', id).neq('status','paid')
       .select()
 
     if (error) {
@@ -159,7 +159,7 @@ export async function PUT(request: NextRequest) {
     }
 
     if (!data || data.length === 0) {
-      return NextResponse.json({ error: 'Expense not found' }, { status: 404 })
+      return NextResponse.json({ error: 'Expense missing or already paid' }, { status: 409 })
     }
 
     return NextResponse.json({ 
@@ -186,16 +186,17 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Expense ID is required' }, { status: 400 })
     }
 
-    const { error } = await supabase
+    const { data: removed,error } = await supabase
       .from('expenses')
       .delete()
-      .eq('id', id)
+      .eq('id', id).in('status',['pending','cancelled']).select('id').maybeSingle()
 
     if (error) {
       console.error('Error deleting expense:', error)
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
+    if (!removed) return NextResponse.json({error:'Expense missing or already approved or paid'},{status:409})
     return NextResponse.json({ 
       success: true,
       message: 'Expense deleted successfully'

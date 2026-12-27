@@ -1,5 +1,6 @@
 'use client'
 
+import { readPages } from '@/lib/read-pages'
 import { useState, useEffect } from "react"
 import { motion } from "framer-motion"
 import { Button } from "@/components/ui/button"
@@ -140,8 +141,8 @@ export default function GuestsPage() {
   const fetchGuests = async () => {
     try {
       const [profiles, bookings, summary] = await Promise.all([
-        supabase.from('guests').select('*').order('full_name'),
-        supabase.from('reservations').select('id,booking_id,guest_id,guest_name,guest_email,guest_phone,room_id,room_number,room_type,check_in,check_out,actual_check_in,actual_check_out,status,payment_status,room_rate,total_amount,breakfast_included,breakfast_price,breakfast_pax,late_until,auto_cancelled_at,payments(id,reservation_id,amount,payment_method,payment_date,transaction_id,status)').order('check_in',{ascending:false}),
+        readPages(supabase.from('guests').select('*').order('full_name').order('id')),
+        readPages(supabase.from('reservations').select('id,booking_id,guest_id,guest_name,guest_email,guest_phone,room_id,room_number,room_type,check_in,check_out,actual_check_in,actual_check_out,status,payment_status,room_rate,total_amount,breakfast_included,breakfast_price,breakfast_pax,late_until,auto_cancelled_at,payments(id,reservation_id,amount,payment_method,payment_date,transaction_id,status)').order('check_in',{ascending:false}).order('id')),
         overview()
       ])
       if (profiles.error || bookings.error) throw new Error('Could not load profiles or stays')

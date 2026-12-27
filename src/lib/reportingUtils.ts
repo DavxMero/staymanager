@@ -9,7 +9,7 @@ export function formatPercentage(value: number, decimals = 1) {
 export type AnalyticsData = ReturnType<typeof calculateAnalytics> & { roomTypes: string[] }
 
 type ReportInvoice = { status: string; total_amount: number; created_at: string }
-type ReportStay = { room_id: string | null; check_in: string; check_out: string; room_rate: number; created_at: string }
+type ReportStay = { actual_check_in?:string|null; actual_check_out?:string|null; status?:string; room_id: string | null; check_in: string; check_out: string; room_rate: number; created_at: string }
 type Task = {
   id: number; room_id: string; task_type: string; description: string | null; title: string
   priority: string; status: string; created_at: string; assigned_to: string | null
@@ -30,7 +30,16 @@ interface ReportData {
 }
 
 export function calculateAnalytics(data: ReportData) {
-  const { invoices, reservations, rooms, roomService, housekeeping, billingItems, trendInvoices, trendReservations, startDate, endDate } = data
+  const { invoices, rooms, roomService, housekeeping, billingItems, trendInvoices, startDate, endDate } = data
+  const tomorrow = format(addDays(parseISO(hotelDay()),1),'yyyy-MM-dd')
+  const actualStay = (stay: ReportStay) => ({
+    ...stay,
+    check_in: stay.actual_check_in ? hotelDay(new Date(stay.actual_check_in)) : stay.check_in,
+    check_out: stay.actual_check_out ? hotelDay(new Date(stay.actual_check_out))
+      : stay.status==='checked-in' && stay.check_out>tomorrow ? tomorrow : stay.check_out
+  })
+  const reservations = data.reservations.map(actualStay)
+  const trendReservations = data.trendReservations.map(actualStay)
 
   const totalRevenue = invoices.reduce((sum: number, invoice) => {
     return sum + (invoice.status === 'paid' ? (invoice.total_amount || 0) : 0)
@@ -115,7 +124,7 @@ export function calculateAnalytics(data: ReportData) {
     ).length
 
     const checkOuts = reservations.filter((res) =>
-      res.check_out === dateStr
+      res.status !== 'checked-in' && res.check_out === dateStr
     ).length
 
     checkInOutData.push({

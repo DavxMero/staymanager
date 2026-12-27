@@ -798,6 +798,7 @@ export default function ExpensesPage() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          disabled={expense.status==="paid"}
                           onClick={() => handleEdit(expense)}
                         >
                           <Edit className="h-4 w-4" />
@@ -805,16 +806,17 @@ export default function ExpensesPage() {
                         <Button
                           variant="destructive"
                           size="sm"
+                          disabled={!["pending","cancelled"].includes(expense.status)}
                           aria-label="Delete expense"
                           onClick={() => handleDelete(expense.id)}
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
-                        {expense.receipt_number && (
+                        {expense.receipt_number && /^https?:\/\//i.test(expense.receipt_number) && (
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => window.open(expense.receipt_number, '_blank')}
+                            onClick={() => window.open(expense.receipt_number, '_blank', 'noopener,noreferrer')}
                           >
                             <Receipt className="h-4 w-4" />
                           </Button>

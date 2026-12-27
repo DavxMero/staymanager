@@ -1,0 +1,10 @@
+create role anon nologin;
+create role authenticated nologin;
+create role service_role nologin bypassrls;
+set client_min_messages to warning;
+create schema auth;
+create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb);
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+create schema extensions;create extension "uuid-ossp" with schema extensions;grant usage on schema auth to authenticated;create publication supabase_realtime;
+create schema storage;create table storage.objects(bucket_id text);
+set search_path=public,extensions;

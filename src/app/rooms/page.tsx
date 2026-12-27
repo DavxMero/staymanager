@@ -1786,7 +1786,6 @@ export default function RoomsPage() {
                   <SelectItem value="maintenance">Maintenance</SelectItem>
                   <SelectItem value="cleaning">Cleaning</SelectItem>
                   <SelectItem value="occupied" disabled>Occupied (check-in only)</SelectItem>
-                  <SelectItem value="reserved">Reserved</SelectItem>
                   <SelectItem value="out_of_order">Out of Order</SelectItem>
                 </SelectContent>
               </Select>

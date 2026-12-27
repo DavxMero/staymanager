@@ -50,6 +50,7 @@ interface UserWithRoles extends User {
 }
 
 export default function RolesManagementPage() {
+    const [myId,setMyId] = useState('')
     const [users, setUsers] = useState<UserWithRoles[]>([]);
     const [roles, setRoles] = useState<Role[]>([]);
     const [loading, setLoading] = useState(true);
@@ -57,20 +58,23 @@ export default function RolesManagementPage() {
 
     const fetchData = useCallback(async () => {
         try {
+            const {data:auth}=await supabase.auth.getUser()
+            setMyId(auth.user?.id ?? '')
             const usersResponse = await fetch('/api/users');
             if (!usersResponse.ok) {
                 throw new Error('Failed to fetch users');
             }
             const { users: allUsers } = await usersResponse.json();
 
-            const { data: usersData, error: usersError } = await supabase
-                .from('user_roles')
-                .select(`
-                    user_id,
-                    role:roles(*)
-                `).returns<{user_id: string; role: Role}[]>();
-
-            if (usersError) throw usersError;
+            const usersData: {user_id: string; role: Role}[] = [];
+            for (let offset=0; ; offset+=500) {
+                const { data, error } = await supabase.from('user_roles')
+                    .select('user_id,role:roles(*)').order('user_id').order('role_id')
+                    .range(offset,offset+499).returns<{user_id:string;role:Role}[]>();
+                if (error) throw error;
+                usersData.push(...data);
+                if (data.length < 500) break;
+            }
 
             const { data: rolesData, error: rolesError } = await supabase
                 .from('roles')
@@ -290,6 +294,7 @@ export default function RolesManagementPage() {
                                                     key={ur.role.id}
                                                     variant="destructive"
                                                     size="icon"
+                                                    disabled={user.id===myId && ur.role.name==='super_admin'}
                                                     aria-label="Remove role"
                                                     onClick={() => removeRole(user.id, ur.role.id)}
                                                     title={`Remove ${ur.role.display_name}`}

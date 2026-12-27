@@ -19,6 +19,8 @@
     "seed:demo": "node scripts/seed-demo-users.mjs",
     "capture:env": "node scripts/capture-env.mjs",
     "capture:shots": "playwright test --project=e2e",
+    "test:roles": "node tests/roles-local.cjs",
+    "test:unit": "node --experimental-strip-types --test tests/stays.test.mjs tests/chat-ui.test.mjs",
     "test:stays": "node --experimental-strip-types --test tests/stays.test.mjs",
     "test:api": "playwright test --project=api",
     "evidence": "pnpm seed:demo && pnpm capture:env && pnpm capture:shots"

@@ -1,0 +1,1 @@
+insert into roles(name,display_name,permissions) values ('manager','Manager','["settings","rooms","billing"]'),('super_admin','Admin','["*"]'),('housekeeping','Housekeeping','["rooms","occupancy"]'),('front_desk','Desk','["guests","billing","rooms","occupancy","dashboard"]'),('finance','Finance','["billing","reports"]');

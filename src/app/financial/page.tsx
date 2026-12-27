@@ -1,5 +1,6 @@
 'use client'
 
+import { readPages } from '@/lib/read-pages'
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import {
@@ -49,6 +50,7 @@ import { EnhancedInvoicesTable } from "@/components/billing/EnhancedInvoicesTabl
 import { supabase } from "@/lib/supabaseClient"
 import { formatCurrency } from "@/lib/utils"
 import { exportFinancialToCSV, exportFinancialToPDF } from "@/lib/report-export"
+import { receiptIncome } from '@/lib/finance-controls'
 import { toast } from "sonner"
 import type { Invoice } from "@/types"
 
@@ -124,28 +126,28 @@ export default function FinancialPage() {
         setLoadFailed(false)
         setIsLoading(true)
         try {
-            const { data: expensesData, error: expensesError } = await supabase
+            const { data: expensesData, error: expensesError } = await readPages(supabase
                 .from('expenses')
                 .select('*')
-                .order('expense_date', { ascending: false })
+                .order('expense_date', { ascending: false }).order('id'))
 
             if (expensesError) throw expensesError
 
-            const { data: paymentsData, error: paymentsError } = await supabase
+            const { data: paymentsData, error: paymentsError } = await readPages(supabase
                 .from('payments')
                 .select(`
           *,
-          reservation:reservations(guest_name, booking_id)
+          reservation:reservations(guest_name, booking_id, status, total_amount, required_deposit)
         `)
                 .eq('status', 'completed')
-                .order('payment_date', { ascending: false })
+                .order('payment_date', { ascending: false }).order('id'))
 
             if (paymentsError) throw paymentsError
 
             const loadedExpenses = expensesData || []
             const loadedPayments = (paymentsData || []).map(payment => ({
                 ...payment,
-                amount: Number(payment.amount) - Number(payment.deposit_component ?? 0)
+                amount: receiptIncome(payment)
             })).filter(payment => payment.amount > 0)
 
             setExpenses(loadedExpenses)
@@ -158,10 +160,10 @@ export default function FinancialPage() {
             setTotalIncome(payTotal)
             setNetProfit(payTotal - expTotal)
 
-            const { data: invoicesData, error: invoicesError } = await supabase
+            const { data: invoicesData, error: invoicesError } = await readPages(supabase
                 .from('invoices')
                 .select('*')
-                .order('created_at', { ascending: false })
+                .order('created_at', { ascending: false }).order('id'))
 
             if (invoicesError) throw invoicesError
 
@@ -397,7 +399,7 @@ export default function FinancialPage() {
                                                 date: p.payment_date,
                                                 amount: p.amount
                                             })),
-                                            ...expenses.map(e => ({
+                                            ...expenses.filter(e=>e.status==="paid").map(e => ({
                                                 id: e.id,
                                                 desc: e.description,
                                                 type: 'expense',
@@ -436,7 +438,7 @@ export default function FinancialPage() {
                             <CardContent>
                                 <div className="space-y-4">
                                     
-                                    {Object.entries(expenses.reduce((acc, curr) => {
+                                    {Object.entries(expenses.filter(e=>e.status==="paid").reduce((acc, curr) => {
                                         acc[curr.category] = (acc[curr.category] || 0) + Number(curr.amount)
                                         return acc
                                     }, {} as Record<string, number>))
@@ -451,13 +453,13 @@ export default function FinancialPage() {
                                                     <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800">
                                                         <div
                                                             className="h-2 rounded-full bg-red-500"
-                                                            style={{ width: `${(amount / totalExpenses) * 100}%` }}
+                                                            style={{ width: `${totalExpenses ? (amount / totalExpenses) * 100 : 0}%` }}
                                                         />
                                                     </div>
                                                 </div>
                                             </div>
                                         ))}
-                                    {expenses.length === 0 && (
+                                    {totalExpenses === 0 && (
                                         <p className="text-center text-muted-foreground py-8">No expense data yet</p>
                                     )}
                                 </div>

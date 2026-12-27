@@ -1,3 +1,4 @@
+import { csvCell, printText } from './finance-controls'
 import type { AnalyticsData } from './reportingUtils'
 
 
@@ -10,13 +11,6 @@ const fmtRupiah = (n: number) =>
     new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(n || 0)
 
 const fmtPct = (n: number) => `${(n || 0).toFixed(2)}%`
-
-const csvCell = (val: unknown): string => {
-    if (val === null || val === undefined) return ''
-    const str = String(val)
-    if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`
-    return str
-}
 
 const csvRow = (cells: unknown[]) => cells.map(csvCell).join(',')
 
@@ -37,7 +31,7 @@ export function exportReportToCSV(data: AnalyticsData, range: DateRange) {
     const lines: string[] = []
 
     lines.push('Laporan Analitik StayManager')
-    lines.push(`Periode,${range.startDate} s/d ${range.endDate}`)
+    lines.push(`Periode,${printText(range.startDate)} s/d ${printText(range.endDate)}`)
     lines.push(`Tanggal Cetak,${new Date().toLocaleString('id-ID')}`)
     lines.push('')
 
@@ -88,7 +82,7 @@ export function exportReportToCSV(data: AnalyticsData, range: DateRange) {
         lines.push('')
     }
 
-    const filename = `staymanager-report-${range.startDate}-to-${range.endDate}.csv`
+    const filename = `staymanager-report-${printText(range.startDate)}-to-${printText(range.endDate)}.csv`
     triggerDownload(lines.join('\n'), filename, 'text/csv')
 }
 
@@ -105,7 +99,7 @@ export function exportReportToPDF(data: AnalyticsData, range: DateRange) {
         ? data.revenueData
             .map(
                 (d) =>
-                    `<tr><td>${d.month}</td><td class="num">${d.bookings ?? 0}</td><td class="num">${fmtRupiah(d.revenue || 0)}</td></tr>`
+                    `<tr><td>${printText(d.month)}</td><td class="num">${d.bookings ?? 0}</td><td class="num">${fmtRupiah(d.revenue || 0)}</td></tr>`
             )
             .join('')
         : ''
@@ -114,7 +108,7 @@ export function exportReportToPDF(data: AnalyticsData, range: DateRange) {
         ? data.roomTypeRevenue
             .map(
                 (d) =>
-                    `<tr><td>${d.name}</td><td class="num">${fmtRupiah(d.revenue)}</td></tr>`
+                    `<tr><td>${printText(d.name)}</td><td class="num">${fmtRupiah(d.revenue)}</td></tr>`
             )
             .join('')
         : ''
@@ -123,7 +117,7 @@ export function exportReportToPDF(data: AnalyticsData, range: DateRange) {
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<title>Laporan Analitik StayManager — ${range.startDate} s/d ${range.endDate}</title>
+<title>Laporan Analitik StayManager — ${printText(range.startDate)} s/d ${printText(range.endDate)}</title>
 <style>
   @page { size: A4; margin: 18mm; }
   * { box-sizing: border-box; }
@@ -150,7 +144,7 @@ export function exportReportToPDF(data: AnalyticsData, range: DateRange) {
 <header>
   <h1>Laporan Analitik StayManager</h1>
   <div class="meta">
-    Periode: <strong>${range.startDate}</strong> s/d <strong>${range.endDate}</strong><br>
+    Periode: <strong>${printText(range.startDate)}</strong> s/d <strong>${printText(range.endDate)}</strong><br>
     Tanggal Cetak: ${new Date().toLocaleString('id-ID')}
   </div>
 </header>
@@ -315,14 +309,14 @@ export function exportFinancialToPDF(data: FinancialExportPayload) {
     const paymentRows = data.payments
         .map(
             (p) =>
-                `<tr><td>${p.payment_date}</td><td>${p.reservation?.guest_name || '-'}</td><td>${p.payment_method}</td><td>${p.status}</td><td class="num">${fmtRupiah(p.amount)}</td></tr>`
+                `<tr><td>${printText(p.payment_date)}</td><td>${printText(p.reservation?.guest_name || '-')}</td><td>${printText(p.payment_method)}</td><td>${printText(p.status)}</td><td class="num">${fmtRupiah(p.amount)}</td></tr>`
         )
         .join('')
 
     const expenseRows = data.expenses
         .map(
             (e) =>
-                `<tr><td>${e.expense_date}</td><td>${e.category}</td><td>${e.description}</td><td>${e.vendor || '-'}</td><td class="num">${fmtRupiah(e.amount)}</td></tr>`
+                `<tr><td>${printText(e.expense_date)}</td><td>${printText(e.category)} · ${printText(e.status)}</td><td>${printText(e.description)}</td><td>${printText(e.vendor || '-')}</td><td class="num">${fmtRupiah(e.amount)}</td></tr>`
         )
         .join('')
 
