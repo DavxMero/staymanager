@@ -84,7 +84,7 @@ export interface Reservation {
   room_total: number;
   total_amount: number;
   payment_status: string;
-  status: 'pending' | 'confirmed' | 'checked-in' | 'checked-out' | 'cancelled' | string;
+  status: 'pending' | 'confirmed' | 'arrival-confirmed' | 'checked-in' | 'checked-out' | 'cancelled' | string;
   breakfast_included: boolean;
   breakfast_pax: number;
   breakfast_price: number;

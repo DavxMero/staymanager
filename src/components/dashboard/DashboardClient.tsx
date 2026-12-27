@@ -1,5 +1,6 @@
 'use client'
 
+import { beforeCheckIn, bookingLabel, holdsRoom } from '@/lib/booking-status'
 import { useState, useEffect, useMemo, useSyncExternalStore } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { motion } from "framer-motion"
@@ -224,7 +225,7 @@ export function DashboardClient({
   const todayCheckins = reservations.filter(r => {
     const checkIn = new Date(r.check_in)
     const today = new Date()
-    return checkIn.toDateString() === today.toDateString() && (r.status === 'confirmed' || r.status === 'checked-in')
+    return checkIn.toDateString() === today.toDateString() && holdsRoom.includes(r.status)
   }).length
 
   const housekeepingStatus = cleaningRooms > 3 ? 'Busy' : 'On Track'
@@ -247,11 +248,11 @@ export function DashboardClient({
           time: timeAgo,
           timestamp
         })
-      } else if (res.status === 'confirmed') {
+      } else if (beforeCheckIn.includes(res.status)) {
         activities.push({
           id: `res-${res.id}`,
           icon: <CalendarCheck className="h-4 w-4" />,
-          title: `Reservation confirmed – ${guestName}`,
+          title: `Reservation · ${bookingLabel(res.status)} – ${guestName}`,
           time: timeAgo,
           timestamp
         })

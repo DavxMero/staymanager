@@ -55,7 +55,7 @@ export async function POST(
         const change = supabase
             .from('reservations')
             .update({
-                status: 'confirmed',
+                status: 'pending',
                 ...(reservation.auto_cancelled_at ? {
                     arrival_confirmed_at: new Date().toISOString(), arrival_confirmed_by: ctx.userId,
                 } : {}),

@@ -1,5 +1,6 @@
 'use client'
 
+import { beforeCheckIn } from '@/lib/booking-status'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Ban, RotateCcw, Loader2 } from 'lucide-react'
@@ -39,14 +40,14 @@ export function BookingActions({ bookingId, status, guestName, onStatusChange }:
   const [reason, setReason] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const canCancel = status === 'confirmed' || status === 'pending'
+  const canCancel = beforeCheckIn.includes(status)
   const canRestore = status === 'cancelled'
 
   const handleRestore = async () => {
     setLoading(true)
     try {
-      await postBookingAction(bookingId, 'restore')
-      onStatusChange?.('confirmed')
+      const result = await postBookingAction(bookingId, 'restore')
+      onStatusChange?.(result.reservation.status)
       toast.success('Booking restored')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to restore booking')

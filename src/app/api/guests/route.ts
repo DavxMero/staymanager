@@ -1,3 +1,4 @@
+import { holdsRoom } from '@/lib/booking-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
@@ -214,7 +215,7 @@ export async function DELETE(request: NextRequest) {
       .from('reservations')
       .select('id')
       .eq('guest_id', id)
-      .in('status', ['pending', 'confirmed', 'checked-in'])
+      .in('status', holdsRoom)
 
     if (lookupError) throw lookupError
     if (reservations && reservations.length > 0) {

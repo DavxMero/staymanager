@@ -12,7 +12,7 @@ export async function confirmArrival(id: string, expectedDate: string) {
   const { data, error } = await serviceClient.from('reservations')
     .update({ arrival_confirmed_at: now.toISOString(), arrival_confirmed_by: ctx.userId })
     .eq('id', id).eq('check_in', expectedDate).gt('check_out', today)
-    .in('status', ['pending', 'confirmed']).is('actual_check_in', null)
+    .eq('status', 'pending').is('actual_check_in', null)
     .is('arrival_confirmed_at', null).select('id').maybeSingle()
   return !error && !!data
 }

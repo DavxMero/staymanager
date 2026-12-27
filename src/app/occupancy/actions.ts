@@ -2,6 +2,7 @@
 
 import { getServerUserContext, hasPermission, serviceClient as supabaseAdmin } from '@/lib/auth/server-permissions'
 import { z } from 'zod'
+import { beforeCheckIn, holdsRoom } from '@/lib/booking-status'
 import { hotelDay } from '@/lib/stays'
 
 async function requireAccess() {
@@ -62,7 +63,7 @@ export async function adminFetchActiveReservations() {
     const { data, error } = await supabaseAdmin
         .from('reservations')
         .select('room_id, status, check_in, check_out')
-        .in('status', ['confirmed', 'checked-in'])
+        .in('status', holdsRoom)
         
     if (error) {
         console.error("Admin fetch active reservations error:", error)
@@ -108,7 +109,7 @@ export async function adminFetchCheckinReservations(roomId: string | number) {
             .from('reservations')
             .select('*')
             .eq('room_id', roomId)
-            .eq('status', 'confirmed')
+            .in('status', beforeCheckIn)
             .lte('check_in', hotelDay()).gt('check_out', hotelDay())
             .order('check_in', { ascending: true })
 

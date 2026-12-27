@@ -1,3 +1,4 @@
+import { holdsRoom } from '@/lib/booking-status'
 import { z } from 'zod'
 import { calculateAnalytics } from '@/lib/reportingUtils'
 import { hotelDay, hotelMidnight } from '@/lib/stays'
@@ -32,7 +33,7 @@ export async function GET(request: NextRequest) {
     const reservations = () => {
       const query = supabase.from('reservations')
         .select('room_id,check_in,check_out,room_rate,created_at')
-        .in('status', ['confirmed', 'checked-in', 'checked-out'])
+        .in('status', [...holdsRoom, 'checked-out'])
       return roomType === 'all' ? query : query.in('room_id', roomIds)
     }
     const invoices = () => {

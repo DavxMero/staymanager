@@ -8,7 +8,7 @@ const supabase = createClient(
     { auth: { autoRefreshToken: false, persistSession: false } },
 );
 
-const CANCELLABLE_STATUSES = ['pending', 'confirmed'];
+const CANCELLABLE_STATUSES = ['pending', 'confirmed', 'arrival-confirmed'];
 
 export async function POST(
     request: NextRequest,
@@ -57,7 +57,7 @@ export async function POST(
         }
 
         
-        if (!staff && reservation.payment_status !== 'pending') {
+        if (!staff && (reservation.status === 'confirmed' || reservation.payment_status !== 'pending')) {
             return NextResponse.json({ error: 'Hubungi resepsionis untuk perubahan reservasi dengan pembayaran.' }, { status: 403 });
         }
 
@@ -72,7 +72,7 @@ export async function POST(
             })
             .eq('id', id)
             .in('status', CANCELLABLE_STATUSES);
-        if (!staff) change.eq('payment_status', 'pending').eq('guest_email', reservation.guest_email);
+        if (!staff) change.neq('status', 'confirmed').eq('payment_status', 'pending').eq('guest_email', reservation.guest_email);
         const { data: updated, error } = await change.select().maybeSingle();
 
         if (error) {

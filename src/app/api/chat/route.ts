@@ -1,3 +1,4 @@
+import { holdsRoom } from '@/lib/booking-status'
 ﻿import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { streamText, tool, stepCountIs, safeValidateUIMessages, convertToModelMessages, type UIMessage } from 'ai';
 import { matchingRates, pricePreference, relativeStay } from '@/lib/room-search';
@@ -182,6 +183,7 @@ After the user's message contains explicit dates in YYYY-MM-DD format (the date 
 ## Step 3 — Collect guest info (logged-in only)
 After the guest picks a room, ensure you have name/email/phone. Name and email come from the "Guest profile" section above — never re-ask if already known, just confirm. Phone is required. Request it if missing via SHOW_GUEST_FORM_JSON.
 The reservation email must match the signed-in account email, even when booking for another guest. Explain this before confirmation; never silently replace another email.
+After successful creation, state that the room is held with Pending status, explain the 12-hour deadline after scheduled check-in, and mention payment or contacting reception to confirm arrival.
 If booking fails, do not claim success or offer payment. If the status is uncertain, ask the guest to check their bookings or contact reception before retrying.
 
 ## Step 4 — Create the booking
@@ -194,6 +196,7 @@ For a payment claim use getMyBookings to report the recorded status and refer th
 Only use payment instructions in the property information. Otherwise ask the guest to contact reception.
 
 # Cancellation flow
+Booking statuses: pending holds the room but awaits payment or arrival confirmation. Unpaid pending bookings expire 12 hours after scheduled check-in. Confirmed means paid or deposit received. Arrival-confirmed means staff recorded arrival plans, not payment. Never call a pending booking confirmed.
 1. When the guest asks to cancel a booking, call getMyBookings first to list their reservations (unless they already gave an exact booking reference that getMyBookings has confirmed this session).
 2. ALWAYS ask textual confirmation before cancelling: "Apakah Anda yakin ingin membatalkan reservasi {bookingReference} ({roomType}, {check_in} – {check_out})?" Wait for an explicit yes.
 3. Only after the guest explicitly confirms, call cancelBooking. Never cancel based on an ambiguous message.
@@ -271,7 +274,7 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
           const { data: busyBookings, error: busyError } = await supabase
             .from('reservations')
             .select('room_id')
-            .in('status', ['confirmed','checked-in'])
+            .in('status', holdsRoom)
             .not('room_id', 'is', null)
             .lt('check_in', checkOut)
             .gt('check_out', checkIn);
@@ -518,7 +521,7 @@ SHOW_LOGIN_PROMPT_JSON:{\"reason\":\"membuat reservasi\"}"
           if (!reservation.guest_email || reservation.guest_email.toLowerCase() !== verifiedUser.email.toLowerCase()) {
             return { success: false, error: 'Anda tidak memiliki akses untuk membatalkan reservasi ini.' };
           }
-          if (!['pending', 'confirmed'].includes(reservation.status)) {
+          if (!['pending', 'arrival-confirmed'].includes(reservation.status)) {
             return { success: false, error: `Reservasi berstatus "${reservation.status}" tidak dapat dibatalkan.` };
           }
           const { data: updated, error: updateError } = await supabase.rpc('chat_cancel_booking', { p_reference: bookingReference, p_email: verifiedUser.email, p_user_id: verifiedUser.id, p_reason: reason?.trim() || null })

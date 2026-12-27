@@ -25,7 +25,6 @@ import {
   Calendar,
   CreditCard,
   Clock,
-  CheckCircle2,
   XCircle,
   BedDouble,
   AlertTriangle,
@@ -43,6 +42,8 @@ import { PhoneInput } from "@/components/ui/phone-input"
 import { BookingActions } from "@/components/booking/BookingActions"
 import { getBalance, settleStay } from '@/app/occupancy/settlement'
 import { checkinDue, checkoutAmounts, hotelDay } from '@/lib/stays'
+import { BookingBadge } from '@/components/booking/BookingBadge'
+import { beforeCheckIn, paymentLabel } from '@/lib/booking-status'
 import { confirmArrival } from './arrival'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
@@ -105,7 +106,7 @@ export default function GuestsPage() {
   const [error, setError] = useState<string | null>(null)
   const [isViewMode, setIsViewMode] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'history'>('all')
+  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'history' | 'pending' | 'confirmed' | 'arrival-confirmed' | 'cancelled'>('all')
 
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false)
   const [paymentType, setPaymentType] = useState<'checkin' | 'checkout'>('checkin')
@@ -120,7 +121,12 @@ export default function GuestsPage() {
   const due = paymentType === 'checkout' ? checkout.due : paymentAmount
 
   useEffect(() => {
-    fetchGuests()
+    void fetchGuests()
+    const channel = supabase.channel('guest-booking-status')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => {
+        void fetchGuests()
+      }).subscribe()
+    return () => { void supabase.removeChannel(channel) }
   }, [])
 
   const fetchGuests = async () => {
@@ -188,7 +194,9 @@ export default function GuestsPage() {
             }
 
             const currentBooking = reservationsData?.find(r => r.status === 'checked-in')
-              ?? reservationsData?.find(r => r.status === 'confirmed' && r.check_in <= hotelDay() && r.check_out > hotelDay())
+              ?? reservationsData?.find(r => beforeCheckIn.includes(r.status) && r.check_in <= hotelDay() && r.check_out > hotelDay())
+              ?? reservationsData?.filter(r => beforeCheckIn.includes(r.status) && r.check_in > hotelDay())
+                .sort((a,b) => a.check_in.localeCompare(b.check_in))[0]
               ?? reservationsData?.[0] ?? null
 
             if (currentBooking) {
@@ -449,13 +457,17 @@ export default function GuestsPage() {
             </div>
             <Select
               value={filterStatus}
-              onValueChange={(value: 'all' | 'active' | 'history') => setFilterStatus(value)}
+              onValueChange={(value: 'all' | 'active' | 'history' | 'pending' | 'confirmed' | 'arrival-confirmed' | 'cancelled') => setFilterStatus(value)}
             >
               <SelectTrigger className="w-[180px]">
                 <SelectValue placeholder="Filter Status" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Guests</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="confirmed">Confirmed</SelectItem>
+                <SelectItem value="arrival-confirmed">Arrival Confirmed</SelectItem>
+                <SelectItem value="cancelled">Cancelled</SelectItem>
                 <SelectItem value="active">Currently Staying</SelectItem>
                 <SelectItem value="history">History (Checkout)</SelectItem>
               </SelectContent>
@@ -477,14 +489,13 @@ export default function GuestsPage() {
                 if (filterStatus === 'active') return booking?.status === 'checked-in'
                 if (filterStatus === 'history') return isCheckedOut
 
-                return true
+                return filterStatus === 'all' || booking?.status === filterStatus
               })
               .map((guest) => {
                 const booking = guest.currentBooking
                 const room = booking?.rooms
-                const totalPayment = guest.payments?.reduce((sum, p) => sum + (p.amount || 0), 0) || 0
-                const isPaid = totalPayment >= (booking?.total_amount || 0)
-                const isCheckedOut = booking?.status === 'checked-out'
+                const payment = booking && paymentLabel(booking.payment_status, booking.status)
+                const arriving = booking && beforeCheckIn.includes(booking.status)
 
                 return (
                   <motion.div
@@ -555,7 +566,7 @@ export default function GuestsPage() {
                                       </div>
                                     </>
                                   ) : (
-                                    'Not paid'
+                                    payment
                                   )}
                                 </div>
                               </div>
@@ -575,29 +586,18 @@ export default function GuestsPage() {
                       </div>
 
                       <div className="flex flex-col items-end gap-2 ml-4">
-                        <div className="flex gap-2">
-                          {booking?.status === 'cancelled' ? (
-                            <Badge variant="destructive">Cancelled</Badge>
-                          ) : isCheckedOut ? (
-                            <Badge className="bg-gray-500">Check Out</Badge>
-                          ) : (
-                            <Badge className="bg-blue-500">Check In</Badge>
-                          )}
-                          {isPaid ? (
-                            <Badge className="bg-green-500">Paid</Badge>
-                          ) : (
-                            <Badge variant="destructive">Unpaid</Badge>
-                          )}
-                        </div>
+                        {booking && <div className="flex flex-wrap justify-end gap-2">
+                          <BookingBadge status={booking.status} />
+                          <Badge variant="outline" className={payment === 'Unpaid' ? 'bg-red-800 text-white' :
+                            payment === 'Paid' ? 'bg-emerald-700 text-white' : 'bg-slate-600 text-white'}>{payment}</Badge>
+                        </div>}
 
                         {booking?.auto_cancelled_at && booking.status === 'cancelled' && (
                           <span className="text-sm text-muted-foreground">Auto-cancelled · No-show</span>
                         )}
-                        {booking && ['pending', 'confirmed'].includes(booking.status) &&
+                        {booking && booking.status === 'pending' &&
                           booking.check_in <= hotelDay() && booking.check_out > hotelDay() &&
-                          (booking.arrival_confirmed_at ? (
-                            <span className="text-sm text-green-700 dark:text-green-300">Arrival confirmed</span>
-                          ) : booking.payment_status === 'pending' && (
+                          (booking.payment_status === 'pending' && (
                             <Button variant="outline" size="sm" onClick={async (event) => {
                               event.stopPropagation()
                               if (!window.confirm('Has the guest confirmed arrival? This will prevent automatic cancellation.')) return
@@ -612,20 +612,20 @@ export default function GuestsPage() {
                             }}>Confirm arrival</Button>
                           ))}
                         <div className="flex flex-wrap justify-end gap-2 mt-2">
-                          {(booking?.status === 'confirmed' || booking?.status === 'checked-in') && (
+                          {((arriving && booking.check_in <= hotelDay() && booking.check_out > hotelDay()) || booking?.status === 'checked-in') && (
                             <Button
                               size="sm"
-                              className={booking.status === 'confirmed' ? "bg-green-600 hover:bg-green-700" : "bg-blue-600 hover:bg-blue-700"}
+                              className={arriving ? "bg-green-600 hover:bg-green-700" : "bg-blue-600 hover:bg-blue-700"}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                if (booking.status === 'confirmed') {
+                                if (arriving) {
                                   openSettlement(guest, 'checkin')
                                 } else {
                                   openSettlement(guest, 'checkout')
                                 }
                               }}
                             >
-                              {booking.status === 'confirmed' ? 'Check In' : 'Check Out Guest'}
+                              {arriving ? 'Check In' : 'Check Out Guest'}
                             </Button>
                           )}
                           {booking && (
@@ -633,15 +633,7 @@ export default function GuestsPage() {
                               bookingId={booking.id}
                               status={booking.status}
                               guestName={guest.full_name}
-                              onStatusChange={(newStatus) =>
-                                setGuests((prev) =>
-                                  prev.map((g) =>
-                                    g.id === guest.id && g.currentBooking
-                                      ? { ...g, currentBooking: { ...g.currentBooking, status: newStatus } }
-                                      : g
-                                  )
-                                )
-                              }
+                              onStatusChange={() => void fetchGuests()}
                             />
                           )}
                           <Button
@@ -757,9 +749,7 @@ export default function GuestsPage() {
                         <Label className="text-sm font-medium text-muted-foreground">Reservation ID</Label>
                         <p className="text-lg font-semibold mt-1">#{currentGuest.currentBooking.id}</p>
                       </div>
-                      <Badge className={currentGuest.currentBooking.status === 'checked-out' ? 'bg-gray-500' : 'bg-green-500'}>
-                        {currentGuest.currentBooking.status === 'checked-out' ? 'Checked Out' : 'Active'}
-                      </Badge>
+                      <BookingBadge status={currentGuest.currentBooking.status} />
                     </div>
 
                     {!currentGuest.currentBooking.rooms && (
@@ -872,14 +862,9 @@ export default function GuestsPage() {
                             {formatCurrency(currentGuest.payments.reduce((sum, p) => sum + (p.amount || 0), 0))}
                           </p>
                         </div>
-                        {currentGuest.payments.reduce((sum, p) => sum + (p.amount || 0), 0) >= (currentGuest.currentBooking?.total_amount || 0) ? (
-                          <Badge className="bg-green-500 text-lg px-4 py-2">
-                            <CheckCircle2 className="mr-2 h-5 w-5" />
-                            Paid
-                          </Badge>
-                        ) : (
-                          <Badge variant="destructive" className="text-lg px-4 py-2">
-                            Unpaid
+                        {currentGuest.currentBooking && (
+                          <Badge variant="outline" className="bg-slate-700 text-white">
+                            {paymentLabel(currentGuest.currentBooking.payment_status, currentGuest.currentBooking.status)}
                           </Badge>
                         )}
                       </div>

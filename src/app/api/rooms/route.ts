@@ -1,3 +1,4 @@
+import { holdsRoom } from '@/lib/booking-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
@@ -242,7 +243,7 @@ export async function DELETE(request: NextRequest) {
       .from('reservations')
       .select('id')
       .eq('room_id', id)
-      .in('status', ['confirmed', 'checked-in'])
+      .in('status', holdsRoom)
 
     if (reservations && reservations.length > 0) {
       return NextResponse.json(

@@ -50,6 +50,8 @@ import { format, addDays, subDays, eachDayOfInterval, isSameDay, parseISO, diffe
 import { id as localeId } from "date-fns/locale"
 import { cn, toLocalDateString } from "@/lib/utils"
 import { adminFetchCalendarReservations, adminFetchGuestHistory, adminFetchActiveReservations, adminFetchCheckoutData, adminFetchCheckinReservations, adminFetchCancelledReservations, adminFetchHousekeepingStaff, completeCheckoutCleaning } from "./actions"
+import { beforeCheckIn, bookingLabel, holdsRoom } from '@/lib/booking-status'
+import { BookingBadge } from '@/components/booking/BookingBadge'
 import { BookingActions } from "@/components/booking/BookingActions"
 import { getBalance, settleStay } from './settlement'
 import { checkinDue, checkoutAmounts, hotelDay, SECURITY_DEPOSIT } from '@/lib/stays'
@@ -1253,7 +1255,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                 <div className="space-y-4">
                   {reservations.length > 0 ? (
                     <div className="space-y-4">
-                      <Label>Guest with Reservation</Label>
+                      <Label>Guest with Reservation {selectedReservation && <BookingBadge status={selectedReservation.status} />}</Label>
                       <Card className="bg-slate-300 dark:bg-gray-800 border-slate-400 dark:border-gray-600">
                         <CardContent className="pt-4">
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-slate-700 dark:text-gray-200">
@@ -1316,7 +1318,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                   ) : (
                     <div className="text-center py-12 text-muted-foreground">
                       <Calendar className="h-16 w-16 mx-auto mb-4 opacity-50" />
-                      <p className="text-lg font-medium">No confirmed reservations</p>
+                      <p className="text-lg font-medium">No arrivals scheduled</p>
                       <p className="text-sm">Switch to Walk-in Guest to check-in without reservation</p>
                     </div>
                   )}
@@ -1525,7 +1527,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                         status="cancelled"
                         guestName={res.guest_name}
                         onStatusChange={(newStatus) => {
-                          if (newStatus === 'confirmed') {
+                          if (beforeCheckIn.includes(newStatus)) {
                             setCancelledReservations((prev) => prev.filter((r) => r.id !== res.id))
                             fetchReservations()
                             onCheckinComplete()
@@ -1896,7 +1898,7 @@ function GuestHistoryDialog({ reservation, open, onOpenChange }: {
                             <td className="py-2 px-3">{h.check_out}</td>
                             <td className="py-2 px-3">{h.total_amount}</td>
                             <td className="py-2 px-3">
-                              <Badge variant="outline">{h.status}</Badge>
+                              <BookingBadge status={h.status} />
                             </td>
                           </tr>
                         ))}
@@ -2222,7 +2224,7 @@ export default function OccupancyPage() {
         reservationsData.filter((r) => r.status === 'checked-in').map((r) => r.room_id)
       )
       const reservedRoomIds = new Set(
-        reservationsData.filter((r) => r.status === 'confirmed').map((r) => r.room_id)
+        reservationsData.filter((r) => beforeCheckIn.includes(r.status)).map((r) => r.room_id)
       )
 
       const updatedRooms = roomsData.map(room => {
@@ -2440,7 +2442,7 @@ export default function OccupancyPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{stats.reservedRooms}</div>
-            <p className="text-xs text-muted-foreground">Confirmed bookings</p>
+            <p className="text-xs text-muted-foreground">Reserved rooms</p>
           </CardContent>
         </Card>
         <Card>
@@ -2606,7 +2608,7 @@ export default function OccupancyPage() {
                       {eachDayOfInterval({ start: calendarStartDate, end: addDays(calendarStartDate, 13) }).map((date, i) => {
                         const d = new Date(date);
                         d.setHours(0,0,0,0);
-                        const KNOWN_STATUSES = new Set(['confirmed', 'checked-in', 'overdue', 'checked-out'])
+                        const KNOWN_STATUSES = new Set([...holdsRoom, 'overdue', 'checked-out'])
                         const matchingReservations = calendarReservations.filter(r => {
                           if (r.room_id !== room.id) return false;
 
@@ -2621,7 +2623,7 @@ export default function OccupancyPage() {
                           if (isNaN(ci.getTime()) || isNaN(co.getTime())) return false;
                           return d >= ci && d <= co;
                         })
-                        const statusPriority: Record<string, number> = { 'checked-in': 0, 'overdue': 1, 'confirmed': 2, 'checked-out': 3 }
+                        const statusPriority: Record<string, number> = { 'checked-in': 0, 'overdue': 1, 'pending': 2, 'arrival-confirmed': 2, 'confirmed': 2, 'checked-out': 3 }
                         const reservation = matchingReservations.sort((a, b) => (statusPriority[a.status] ?? 99) - (statusPriority[b.status] ?? 99))[0] || null
 
                         return (
@@ -2630,7 +2632,7 @@ export default function OccupancyPage() {
                             onClick={() => {
                               setSelectedRoom(room)
                               if (reservation) {
-                                if (reservation.status === 'confirmed') {
+                                if (beforeCheckIn.includes(reservation.status)) {
                                   const today = hotelDay()
                                   if (reservation.check_in > today || reservation.check_out <= today) {
                                     toast.info('Check-in is available during the booked stay only.')
@@ -2661,14 +2663,16 @@ export default function OccupancyPage() {
                               reservation ? (
                                 reservation.status === 'overdue' ? 'bg-red-100 border-red-400 text-red-900 dark:bg-red-900/40 dark:border-red-600 dark:text-red-100 ring-1 ring-red-400 animate-pulse' :
                                 reservation.status === 'checked-in' ? 'bg-red-50 border-red-200 text-red-800 hover:bg-red-100 hover:shadow dark:bg-red-900/25 dark:border-red-800 dark:text-red-200 dark:hover:bg-red-900/40' :
-                                reservation.status === 'confirmed' ? 'bg-purple-50 border-purple-200 text-purple-800 hover:bg-purple-100 hover:shadow dark:bg-purple-900/25 dark:border-purple-800 dark:text-purple-200 dark:hover:bg-purple-900/40' :
+                                reservation.status === 'pending' ? 'bg-amber-100 border-amber-300 text-amber-950 dark:bg-amber-950 dark:text-amber-100' :
+                                reservation.status === 'confirmed' ? 'bg-blue-100 border-blue-300 text-blue-950 dark:bg-blue-950 dark:text-blue-100' :
+                                reservation.status === 'arrival-confirmed' ? 'bg-purple-50 border-purple-200 text-purple-800 hover:bg-purple-100 hover:shadow dark:bg-purple-900/25 dark:border-purple-800 dark:text-purple-200 dark:hover:bg-purple-900/40' :
                                 reservation.status === 'checked-out' ? 'bg-slate-200 border-slate-300 text-slate-600 hover:bg-slate-300 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-300 opacity-60' :
                                 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700'
                               ) : room.status === 'cleaning' ? "bg-yellow-50 border-yellow-300 dark:bg-yellow-900/20 dark:border-yellow-700 p-0" : "bg-transparent border-dashed border-slate-200 dark:border-gray-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-600 dark:hover:bg-blue-900/20 dark:hover:border-blue-700 dark:hover:text-blue-300 group-hover:border-solid text-transparent"
                             )}
                           >
                             {reservation ? (
-                              <div className="px-1 text-left w-full relative z-10 flex flex-col items-center justify-center">
+                              <div title={bookingLabel(reservation.status)} className="px-1 text-left w-full relative z-10 flex flex-col items-center justify-center">
                                 <span className="block font-semibold truncate text-[9px] w-full text-center">{reservation.guest_name?.split(' ')[0]}</span>
                                 <div className="flex gap-0.5 items-center">
                                   {isSameDay(new Date(reservation.check_in), date) && <span className="bg-white/60 dark:bg-black/40 px-0.5 rounded-[3px] text-[8px] font-bold">IN</span>}
@@ -2704,7 +2708,9 @@ export default function OccupancyPage() {
             </div>
           </div>
           <div className="bg-slate-50 dark:bg-gray-900/50 border-t border-slate-200 dark:border-gray-800 p-3 flex gap-6 text-xs text-slate-600 dark:text-gray-400 justify-center">
-            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full border border-purple-500"></div> Booked (Confirmed)</div>
+            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full border border-purple-500"></div> Arrival Confirmed</div>
+            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full border border-amber-500"></div> Pending</div>
+            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full border border-blue-500"></div> Confirmed</div>
             <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-red-400"></div> In-House (Checked-In)</div>
             <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-slate-400 opacity-60"></div> Checked-Out</div>
             <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-red-500 ring-2 ring-red-200 animate-pulse"></div> Overdue</div>

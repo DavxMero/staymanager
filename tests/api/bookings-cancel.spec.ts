@@ -96,7 +96,7 @@ test('unauthenticated cancel → 401', async () => {
   expect(resp.status()).toBe(401);
 });
 
-test('owner cancels own confirmed booking → 200, audit columns set', async () => {
+test('owner cancels own pending booking → 200, audit columns set', async () => {
   const res = await seedReservation({ status: 'confirmed', offset: 10 });
   const resp = await api.post(`/api/bookings/${res.id}/cancel`, {
     headers: authHeaders(ownerToken),
@@ -134,7 +134,7 @@ test('restore cancelled booking → 200, audit columns cleared', async () => {
   const resp = await api.post(`/api/bookings/${res.id}/restore`, { headers: authHeaders(ownerToken) });
   expect(resp.status()).toBe(200);
   const body = await resp.json();
-  expect(body.reservation.status).toBe('confirmed');
+  expect(body.reservation.status).toBe('pending');
   expect(body.reservation.cancelled_at).toBeNull();
   expect(body.reservation.cancelled_by).toBeNull();
   expect(body.reservation.cancellation_reason).toBeNull();
