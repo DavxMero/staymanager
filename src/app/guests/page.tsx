@@ -41,6 +41,8 @@ import { formatCurrency } from "@/lib/utils"
 import { GuestReservationDialog } from "@/components/dialogs"
 import { PhoneInput } from "@/components/ui/phone-input"
 import { BookingActions } from "@/components/booking/BookingActions"
+import { getBalance, settleStay } from '@/app/occupancy/settlement'
+import { checkinDue, checkoutAmounts, hotelDay } from '@/lib/stays'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
 
@@ -110,7 +112,9 @@ export default function GuestsPage() {
   const [savingGuest, setSavingGuest] = useState(false)
   const [depositRefund, setDepositRefund] = useState(true)
   const [penaltyAmount, setPenaltyAmount] = useState(0)
-  const DEPOSIT_AMOUNT = 100000
+  const [depositAmount, setDepositAmount] = useState(0)
+  const checkout = checkoutAmounts(paymentAmount + penaltyAmount, depositAmount, depositRefund)
+  const due = paymentType === 'checkout' ? checkout.due : paymentAmount
 
   useEffect(() => {
     fetchGuests()
@@ -141,12 +145,10 @@ export default function GuestsPage() {
       }
 
       if (!guestsData || guestsData.length === 0) {
-        console.log('No guests found in database')
+
         setGuests([])
         return
       }
-
-      console.log(`Found ${guestsData.length} guests, fetching bookings...`)
 
       const guestsWithBookings = await Promise.all(
         guestsData.map(async (guest) => {
@@ -175,15 +177,14 @@ export default function GuestsPage() {
               `)
               .eq('guest_id', guest.id)
               .order('created_at', { ascending: false })
-              .limit(1)
 
             if (reservationsError) {
               console.error('Error fetching reservation for guest:', guest.full_name, reservationsError)
             }
 
-            const currentBooking = reservationsData?.[0] ? {
-              ...reservationsData[0]
-            } : null
+            const currentBooking = reservationsData?.find(r => r.status === 'checked-in')
+              ?? reservationsData?.find(r => r.status === 'confirmed' && r.check_in <= hotelDay() && r.check_out > hotelDay())
+              ?? reservationsData?.[0] ?? null
 
             if (currentBooking) {
               let mappedRoomData: { room_number: string; type: string } | null = null
@@ -207,9 +208,6 @@ export default function GuestsPage() {
                 }
               }
 
-              
-              
-              
               if (!mappedRoomData && (currentBooking.room_number || currentBooking.room_type)) {
                 mappedRoomData = {
                   room_number: currentBooking.room_number || '-',
@@ -221,6 +219,7 @@ export default function GuestsPage() {
                 .from('payments')
                 .select('*')
                 .eq('reservation_id', currentBooking.id)
+                .eq('status', 'completed')
                 .order('payment_date', { ascending: false })
 
               if (paymentsError) {
@@ -245,7 +244,6 @@ export default function GuestsPage() {
         })
       )
 
-      console.log(`Successfully loaded ${guestsWithBookings.length} guests with booking data`)
       setGuests(guestsWithBookings)
     } catch (err: unknown) {
       console.error('Error fetching guests:', err)
@@ -337,119 +335,54 @@ export default function GuestsPage() {
       const { error } = await supabase
         .from('guests')
         .delete()
-        .eq('id', guest.id)
+        .eq('id', guest.id).select('id').single()
 
       if (error) {
-        throw error
+        throw new Error(error.message)
       }
 
       setGuests(prevGuests => prevGuests.filter(g => g.id !== guest.id));
       toast.success('Guest deleted successfully')
 
-    } catch (err: any) {
+    } catch (err) {
       console.error('Error deleting guest:', err)
-      toast.error('Failed to delete guest', { description: err.message })
+      toast.error('Failed to delete guest', { description: err instanceof Error ? err.message : 'Please try again.' })
     }
   }
 
-  const handleCheckInClick = (guest: GuestWithBooking) => {
+  const openSettlement = async (guest: GuestWithBooking, action: 'checkin' | 'checkout') => {
     if (!guest.currentBooking) return
-    setCurrentGuest(guest)
-    setPaymentType('checkin')
-    setPaymentAmount(guest.currentBooking.total_amount || 0)
-    setPaymentMethod('cash')
-    setIsPaymentDialogOpen(true)
-  }
-
-  const handleCheckOutClick = (guest: GuestWithBooking) => {
-    if (!guest.currentBooking) return
-    setCurrentGuest(guest)
-    setPaymentType('checkout')
-
-    const totalPaid = guest.payments?.reduce((sum, p) => sum + (p.amount || 0), 0) || 0
-    const remaining = Math.max(0, (guest.currentBooking.total_amount || 0) - totalPaid)
-
-    setPaymentAmount(remaining)
-    setPaymentMethod('cash')
-    setDepositRefund(true)
-    setPenaltyAmount(0)
-    setIsPaymentDialogOpen(true)
+    try {
+      const balance = await getBalance(guest.currentBooking.id)
+      setCurrentGuest(guest)
+      setPaymentType(action)
+      setPaymentAmount(action === 'checkin' ? checkinDue(balance) : balance.outstanding + balance.extras)
+      setDepositAmount(balance.held)
+      setPaymentMethod('cash')
+      setDepositRefund(true)
+      setPenaltyAmount(0)
+      setIsPaymentDialogOpen(true)
+    } catch {
+      toast.error('Unable to load balance. Refresh the reservation.')
+    }
   }
 
   const processPaymentAndAction = async () => {
-    if (!currentGuest?.currentBooking) return
-
+    const booking = currentGuest?.currentBooking
+    if (!booking || processingPayment) return
     setProcessingPayment(true)
     try {
-      let finalPaymentAmount = paymentAmount
-      if (paymentType === 'checkout') {
-        finalPaymentAmount = Math.max(0, paymentAmount - (depositRefund ? DEPOSIT_AMOUNT : 0) + penaltyAmount)
-      }
-
-      if (finalPaymentAmount > 0) {
-        const { error: paymentError } = await supabase
-          .from('payments')
-          .insert({
-            reservation_id: currentGuest.currentBooking.id,
-            amount: finalPaymentAmount,
-            payment_method: paymentMethod,
-            payment_date: new Date().toISOString(),
-            transaction_id: `TRX-${Date.now()}-${paymentMethod.toUpperCase()}`
-          })
-
-        if (paymentError) throw paymentError
-      }
-
-      if (paymentType === 'checkin') {
-        const { error: reservationError } = await supabase
-          .from('reservations')
-          .update({
-            status: 'checked-in',
-            actual_check_in: new Date().toISOString(),
-            payment_status: paymentAmount >= (currentGuest.currentBooking.total_amount || 0) ? 'paid' : 'partial'
-          })
-          .eq('id', currentGuest.currentBooking.id)
-
-        if (reservationError) throw reservationError
-
-        const { error: roomError } = await supabase
-          .from('rooms')
-          .update({ status: 'occupied' })
-          .eq('id', currentGuest.currentBooking.room_id)
-
-        if (roomError) throw roomError
-
-      } else {
-        const { error: reservationError } = await supabase
-          .from('reservations')
-          .update({
-            status: 'checked-out',
-            actual_check_out: new Date().toISOString(),
-            payment_status: 'paid'
-          })
-          .eq('id', currentGuest.currentBooking.id)
-
-        if (reservationError) throw reservationError
-
-        const { error: roomError } = await supabase
-          .from('rooms')
-          .update({ status: 'cleaning' })
-          .eq('id', currentGuest.currentBooking.room_id)
-
-        if (roomError) throw roomError
-      }
-
-      await fetchGuests()
+      const result = await settleStay({
+        action: paymentType, room: booking.room_id, reservation: booking.id, amount: due,
+        method: due ? paymentMethod : '', refund: depositRefund, penalty: penaltyAmount
+      })
+      if (result.error) throw new Error(result.error)
       setIsPaymentDialogOpen(false)
-      if (paymentType === 'checkin') {
-        toast.success('Guest checked in')
-      } else {
-        toast.success('Guest checked out')
-      }
-
-    } catch (err: any) {
-      console.error('Error processing action:', err)
-      toast.error('Action failed', { description: err.message })
+      toast.success(paymentType === 'checkin' ? 'Guest checked in' : 'Guest checked out',
+        { description: result.data.refund > 0 ? 'Refund ' + formatCurrency(result.data.refund) : undefined })
+      await fetchGuests()
+    } catch (error) {
+      toast.error('Transaction failed', { description: error instanceof Error ? error.message : 'Refresh and retry' })
     } finally {
       setProcessingPayment(false)
     }
@@ -495,7 +428,6 @@ export default function GuestsPage() {
         </Button>
       </div>
 
-      
       <Card>
         <CardHeader>
           <CardTitle>Guest Management</CardTitle>
@@ -559,12 +491,11 @@ export default function GuestsPage() {
                   >
                     <div className="flex items-start justify-between">
                       <div className="flex items-start space-x-4 flex-1">
-                        
+
                         <div className="bg-blue-100 dark:bg-blue-900/30 rounded-full w-12 h-12 flex items-center justify-center flex-shrink-0">
                           <User className="h-6 w-6 text-blue-600 dark:text-blue-400" />
                         </div>
 
-                        
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
                             <h3 className="font-semibold text-lg text-gray-900 dark:text-gray-100">{guest.full_name}</h3>
@@ -582,7 +513,6 @@ export default function GuestsPage() {
                             ) : null}
                           </div>
 
-                          
                           <div className="space-y-1 mb-3">
                             <div className="flex items-center text-sm text-muted-foreground">
                               <Phone className="mr-2 h-4 w-4" />
@@ -594,10 +524,9 @@ export default function GuestsPage() {
                             </div>
                           </div>
 
-                          
                           {booking && (
                             <div className="grid grid-cols-3 gap-6 mt-4">
-                              
+
                               <div>
                                 <p className="text-sm font-medium mb-1 text-gray-900 dark:text-gray-100">Dates</p>
                                 <div className="flex items-center text-sm text-muted-foreground mb-1">
@@ -610,7 +539,6 @@ export default function GuestsPage() {
                                 </div>
                               </div>
 
-                              
                               <div>
                                 <p className="text-sm font-medium mb-1 text-gray-900 dark:text-gray-100">Payment</p>
                                 <div className="text-sm text-muted-foreground">
@@ -627,7 +555,6 @@ export default function GuestsPage() {
                                 </div>
                               </div>
 
-                              
                               <div>
                                 <p className="text-sm font-medium mb-1 text-gray-900 dark:text-gray-100">Total Cost</p>
                                 <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
@@ -642,7 +569,6 @@ export default function GuestsPage() {
                         </div>
                       </div>
 
-                      
                       <div className="flex flex-col items-end gap-2 ml-4">
                         <div className="flex gap-2">
                           {booking?.status === 'cancelled' ? (
@@ -667,9 +593,9 @@ export default function GuestsPage() {
                               onClick={(e) => {
                                 e.stopPropagation()
                                 if (booking.status === 'confirmed') {
-                                  handleCheckInClick(guest)
+                                  openSettlement(guest, 'checkin')
                                 } else {
-                                  handleCheckOutClick(guest)
+                                  openSettlement(guest, 'checkout')
                                 }
                               }}
                             >
@@ -705,6 +631,7 @@ export default function GuestsPage() {
                           <Button
                             variant="destructive"
                             size="sm"
+                            aria-label="Delete guest"
                             onClick={(e) => {
                               e.stopPropagation()
                               handleDeleteGuest(guest)
@@ -722,7 +649,6 @@ export default function GuestsPage() {
         </CardContent>
       </Card>
 
-      
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
         <DialogContent className={isViewMode ? "sm:max-w-2xl max-h-[90vh] overflow-y-auto" : "sm:max-w-lg max-h-[90vh] overflow-y-auto"}>
           <DialogHeader>
@@ -751,7 +677,6 @@ export default function GuestsPage() {
                 </TabsTrigger>
               </TabsList>
 
-              
               <TabsContent value="guest" className="space-y-4 mt-4">
                 <div className="bg-muted/50 p-6 rounded-lg space-y-4">
                   <div>
@@ -796,7 +721,6 @@ export default function GuestsPage() {
                 </div>
               </TabsContent>
 
-              
               <TabsContent value="booking" className="space-y-4 mt-4">
                 {currentGuest.currentBooking ? (
                   <div className="bg-muted/50 p-6 rounded-lg space-y-4">
@@ -908,11 +832,10 @@ export default function GuestsPage() {
                 )}
               </TabsContent>
 
-              
               <TabsContent value="payment" className="space-y-4 mt-4">
                 {currentGuest.payments && currentGuest.payments.length > 0 ? (
                   <div className="space-y-4">
-                    
+
                     <div className="bg-muted/50 p-6 rounded-lg">
                       <div className="flex items-center justify-between mb-4">
                         <div>
@@ -956,7 +879,6 @@ export default function GuestsPage() {
                       )}
                     </div>
 
-                    
                     <div className="space-y-3">
                       <Label className="text-sm font-medium">Payment History</Label>
                       {currentGuest.payments.map((payment, index) => (
@@ -1087,7 +1009,6 @@ export default function GuestsPage() {
         </DialogContent>
       </Dialog>
 
-      
       <Dialog open={isPaymentDialogOpen} onOpenChange={setIsPaymentDialogOpen}>
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
@@ -1103,9 +1024,9 @@ export default function GuestsPage() {
 
           <div className="grid gap-4 py-4">
             <div className="space-y-2">
-              <Label>Total Bill (Room + Deposit)</Label>
+              <Label>{paymentType === 'checkin' ? 'Due now including deposit' : 'Outstanding room and service charges'}</Label>
               <div className="text-2xl font-bold text-blue-600">
-                {formatCurrency(currentGuest?.currentBooking?.total_amount || 0)}
+                {formatCurrency(paymentAmount)}
               </div>
             </div>
 
@@ -1125,7 +1046,7 @@ export default function GuestsPage() {
                         onCheckedChange={(checked) => setDepositRefund(!!checked)}
                       />
                       <Label htmlFor="depositRefund" className="text-sm font-medium leading-none">
-                        Refund Deposit ({formatCurrency(DEPOSIT_AMOUNT)})
+                        Refund Deposit ({formatCurrency(depositAmount)})
                       </Label>
                     </div>
 
@@ -1144,7 +1065,7 @@ export default function GuestsPage() {
                     id="penaltyAmount"
                     type="number"
                     value={penaltyAmount}
-                    onChange={(e) => setPenaltyAmount(parseInt(e.target.value) || 0)}
+                    onChange={(e) => setPenaltyAmount(Math.max(0, parseInt(e.target.value) || 0))}
                     placeholder="e.g. Lost Key, Damage"
                   />
                   <p className="text-xs text-muted-foreground">
@@ -1160,7 +1081,7 @@ export default function GuestsPage() {
                   <div className="flex justify-between text-sm">
                     <span>Deposit Refund:</span>
                     <span className={depositRefund ? "text-green-600" : "text-muted-foreground"}>
-                      {depositRefund ? `-${formatCurrency(DEPOSIT_AMOUNT)}` : "0"}
+                      {depositRefund ? `-${formatCurrency(depositAmount)}` : "0"}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">
@@ -1171,7 +1092,7 @@ export default function GuestsPage() {
                   <div className="flex justify-between font-bold">
                     <span>Net Payable:</span>
                     <span>
-                      {formatCurrency(Math.max(0, paymentAmount - (depositRefund ? DEPOSIT_AMOUNT : 0) + penaltyAmount))}
+                      {formatCurrency(due)}
                     </span>
                   </div>
                 </div>
@@ -1180,17 +1101,13 @@ export default function GuestsPage() {
 
             <div className="space-y-2">
               <Label htmlFor="paymentAmount">
-                {paymentType === 'checkout' ? 'Amount to Collect' : 'Payment Amount (POS)'}
+                {paymentType === 'checkout' && checkout.refund > 0 ? 'Return to guest' : 'Amount to collect'}
               </Label>
               <Input
                 id="paymentAmount"
                 type="number"
-                value={paymentType === 'checkout'
-                  ? Math.max(0, paymentAmount - (depositRefund ? DEPOSIT_AMOUNT : 0) + penaltyAmount)
-                  : paymentAmount
-                }
-                onChange={(e) => setPaymentAmount(parseInt(e.target.value) || 0)}
-                disabled={paymentType === 'checkout'}
+                value={paymentType === 'checkout' && checkout.refund ? checkout.refund : due}
+                readOnly
               />
             </div>
 
@@ -1231,8 +1148,6 @@ export default function GuestsPage() {
         </DialogContent>
       </Dialog>
 
-
-      
       <GuestReservationDialog
         open={isReservationDialogOpen}
         onOpenChange={setIsReservationDialogOpen}

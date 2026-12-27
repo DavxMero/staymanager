@@ -2,32 +2,18 @@
 
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
-import { motion } from "framer-motion"
 import {
-    TrendingUp,
-    TrendingDown,
-    DollarSign,
-    CreditCard,
-    Calendar,
-    Plus,
-    Search,
-    Filter,
-    Download,
-    Wallet,
-    ArrowUpRight,
-    ArrowDownRight,
-    MoreHorizontal,
-    FileText,
-    PieChart,
-    FileSpreadsheet,
-    Printer,
-    Loader2,
-    Receipt,
-    ArrowRight,
-    Clock
+  Plus, Download,
+  Wallet,
+  ArrowUpRight,
+  ArrowDownRight, FileSpreadsheet,
+  Printer,
+  Loader2,
+  Receipt,
+  ArrowRight,
+  Clock
 } from "lucide-react"
 import { format } from "date-fns"
-import { id } from "date-fns/locale"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -36,29 +22,28 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from "@/components/ui/table"
 import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-    DialogTrigger,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
 } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
 import { Badge } from "@/components/ui/badge"
 import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { EnhancedInvoicesTable } from "@/components/billing/EnhancedInvoicesTable"
 import { supabase } from "@/lib/supabaseClient"
@@ -98,6 +83,7 @@ interface Payment {
 export default function FinancialPage() {
     const router = useRouter()
     const [activeTab, setActiveTab] = useState("overview")
+    const [loadFailed, setLoadFailed] = useState(false)
     const [isLoading, setIsLoading] = useState(true)
 
     const [expenses, setExpenses] = useState<Expense[]>([])
@@ -135,6 +121,7 @@ export default function FinancialPage() {
     }, [])
 
     const fetchFinancialData = async () => {
+        setLoadFailed(false)
         setIsLoading(true)
         try {
             const { data: expensesData, error: expensesError } = await supabase
@@ -142,7 +129,7 @@ export default function FinancialPage() {
                 .select('*')
                 .order('expense_date', { ascending: false })
 
-            if (expensesError) console.error('Error fetching expenses:', expensesError)
+            if (expensesError) throw expensesError
 
             const { data: paymentsData, error: paymentsError } = await supabase
                 .from('payments')
@@ -153,15 +140,18 @@ export default function FinancialPage() {
                 .eq('status', 'completed')
                 .order('payment_date', { ascending: false })
 
-            if (paymentsError) console.error('Error fetching payments:', paymentsError)
+            if (paymentsError) throw paymentsError
 
             const loadedExpenses = expensesData || []
-            const loadedPayments = paymentsData || []
+            const loadedPayments = (paymentsData || []).map(payment => ({
+                ...payment,
+                amount: Number(payment.amount) - Number(payment.deposit_component ?? 0)
+            })).filter(payment => payment.amount > 0)
 
             setExpenses(loadedExpenses)
             setPayments(loadedPayments)
 
-            const expTotal = loadedExpenses.reduce((sum, item) => sum + Number(item.amount), 0)
+            const expTotal = loadedExpenses.filter(item => item.status === 'paid').reduce((sum, item) => sum + Number(item.amount), 0)
             const payTotal = loadedPayments.reduce((sum, item) => sum + Number(item.amount), 0)
 
             setTotalExpenses(expTotal)
@@ -173,16 +163,17 @@ export default function FinancialPage() {
                 .select('*')
                 .order('created_at', { ascending: false })
 
-            if (invoicesError) console.error('Error fetching invoices:', invoicesError)
+            if (invoicesError) throw invoicesError
 
             const loadedInvoices = (invoicesData || []) as Invoice[]
             setInvoices(loadedInvoices)
 
-            const pendingList = loadedInvoices.filter((inv) => inv.status === 'pending' || inv.status === 'overdue')
+            const pendingList = loadedInvoices.filter((inv) => inv.status === 'sent' || inv.status === 'overdue')
             setPendingInvoicesCount(pendingList.length)
-            setPendingInvoicesAmount(pendingList.reduce((sum, inv) => sum + Number(inv.total_amount ?? inv.amount ?? 0), 0))
+            setPendingInvoicesAmount(pendingList.reduce((sum, inv) => sum + Number(inv.total_amount ?? 0), 0))
 
         } catch (error) {
+            setLoadFailed(true)
             console.error('Error loading financial data:', error)
         } finally {
             setIsLoading(false)
@@ -221,19 +212,27 @@ export default function FinancialPage() {
             toast.success('Expense recorded')
             fetchFinancialData()
 
-        } catch (error: any) {
+        } catch (error) {
             toast.error('Failed to record expense', { description: (error as Error).message })
         } finally {
             setIsSavingExpense(false)
         }
     }
 
+    if (isLoading) return <p role="status" className="p-6">Loading financial data…</p>
+    if (loadFailed) return (
+        <div role="alert" className="space-y-3 p-6">
+            <p>Could not load financial data. Totals are unavailable.</p>
+            <Button onClick={fetchFinancialData}>Try again</Button>
+        </div>
+    )
+
     return (
         <div className="space-y-6 p-6 pb-20">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">Financial Overview</h1>
-                    <p className="text-muted-foreground">Manage your property's cash flow, income, and expenses.</p>
+                    <p className="text-muted-foreground">Manage your property&apos;s cash flow, income, and expenses.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setActiveTab('invoices')}>
@@ -700,7 +699,7 @@ export default function FinancialPage() {
     )
 }
 
-function MinusCircleIcon(props: any) {
+function MinusCircleIcon(props: React.SVGProps<SVGSVGElement>) {
     return (
         <svg
             {...props}

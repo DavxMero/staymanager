@@ -5,10 +5,13 @@ import { MessageSquare, Plus, Trash2, Clock, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDistanceToNow } from 'date-fns';
 
-interface ChatHistoryItem {
+import type { LegacyInput } from '@/lib/use-legacy-chat';
+
+export interface ChatHistoryItem {
     id: string;
     created_at: string;
-    messages: any[];
+    updated_at?: string;
+    messages: LegacyInput[];
 }
 
 interface ChatHistorySidebarProps {
@@ -30,12 +33,11 @@ export function ChatHistorySidebar({
     onNewChat,
     onDeleteChat,
 }: ChatHistorySidebarProps) {
-    const getChatTitle = (messages: any[]) => {
+    const getChatTitle = (messages: LegacyInput[]) => {
         if (!messages || messages.length === 0) return 'New Chat';
         const firstUserMessage = messages.find(m => m.role === 'user');
-        if (!firstUserMessage) return 'New Chat';
-        const title = firstUserMessage.content.slice(0, 50);
-        return title.length < firstUserMessage.content.length ? `${title}...` : title;
+        const text = firstUserMessage?.content?.trim() || 'New Chat';
+        return text.length > 50 ? text.slice(0, 50) + '...' : text;
     };
 
     return (
@@ -131,7 +133,7 @@ export function ChatHistorySidebar({
                                                     <div className="flex items-center gap-1 mt-1">
                                                         <Clock className="h-3 w-3 text-gray-400" />
                                                         <p className="text-xs text-gray-500 dark:text-gray-400">
-                                                            {formatDistanceToNow(new Date(chat.created_at), {
+                                                            {formatDistanceToNow(new Date(chat.updated_at || chat.created_at), {
                                                                 addSuffix: true,
                                                             })}
                                                         </p>
@@ -141,13 +143,14 @@ export function ChatHistorySidebar({
                                                     </p>
                                                 </div>
                                                 <Button
-                                                    variant="ghost"
+                                                    variant="destructive"
                                                     size="icon"
                                                     onClick={(e) => {
                                                         e.stopPropagation();
                                                         onDeleteChat(chat.id);
                                                     }}
-                                                    className="opacity-0 group-hover:opacity-100 h-8 w-8 text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                                    aria-label="Delete conversation"
+                                                    className="h-8 w-8 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
                                                 >
                                                     <Trash2 className="h-4 w-4" />
                                                 </Button>

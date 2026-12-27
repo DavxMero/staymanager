@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { 
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -60,7 +60,7 @@ interface AddBillingItemFormProps {
 export function AddBillingItemForm({ reservationId, onAddItem, onCancel }: AddBillingItemFormProps) {
   const [billingItems, setBillingItems] = useState<BillingItemForm[]>([
     {
-      id: Date.now(),
+      id: 1,
       category: 'food',
       description: '',
       quantity: 1,
@@ -126,7 +126,7 @@ export function AddBillingItemForm({ reservationId, onAddItem, onCancel }: AddBi
     setBillingItems(prev => [
       ...prev,
       {
-        id: Date.now(),
+        id: (prev.at(-1)?.id ?? 0) + 1,
         category: 'food',
         description: '',
         quantity: 1,
@@ -186,7 +186,7 @@ export function AddBillingItemForm({ reservationId, onAddItem, onCancel }: AddBi
               <Label>Category</Label>
               <Select 
                 value={item.category} 
-                onValueChange={(value) => handleCategoryChange(item.id, value as any)}
+                onValueChange={(value) => handleCategoryChange(item.id, value as BillingItemForm['category'])}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="Select category" />

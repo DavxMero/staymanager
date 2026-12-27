@@ -4,7 +4,7 @@ export interface Room {
   type: string;
   floor: number;
   base_price: number;
-  status: 'available' | 'occupied' | 'maintenance' | 'cleaning' | 'out-of-order' | 'reserved' | string;
+  status: 'available' | 'occupied' | 'maintenance' | 'cleaning' | 'out_of_order' | 'reserved' | string;
   created_at?: string;
   updated_at?: string;
   image_url?: string;
@@ -28,10 +28,10 @@ export interface CustomRoomType {
   description?: string;
   base_price: number;
   max_occupancy: number;
-  amenities?: any;
-  features?: any;
-  color_theme?: any;
-  images?: any;
+  amenities?: string[];
+  features?: string[];
+  color_theme?: Record<string, unknown>;
+  images?: string[];
   is_active?: boolean;
   room_size?: number;
   bed_configuration?: string;
@@ -110,7 +110,6 @@ export interface Invoice {
   service_charge?: number;
   discount_amount: number;
   total_amount: number;
-  amount: number; 
   status: string;
   payment_method?: string;
   payment_reference?: string;
@@ -143,7 +142,7 @@ export interface BillingItem {
   service_date: string;
   added_by?: string;
   notes?: string;
-  metadata?: any;
+  metadata?: Record<string, unknown>;
   created_at?: string;
   updated_at?: string;
 }
@@ -180,8 +179,8 @@ export interface Profile {
   is_active?: boolean;
   hire_date?: string;
   salary?: number;
-  permissions?: any;
-  preferences?: any;
+  permissions?: string[];
+  preferences?: Record<string, unknown>;
   created_at?: string;
   updated_at?: string;
 }

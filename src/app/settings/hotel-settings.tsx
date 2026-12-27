@@ -1,5 +1,6 @@
 'use client'
 
+import Image from 'next/image'
 import React, { useState, useRef, useEffect } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -11,7 +12,6 @@ import { toast } from 'sonner'
 import { Building, Clock, MapPin, Save, Loader2, ImageIcon, Upload, X, Palette, Trash2 } from 'lucide-react'
 import { useBranding } from '@/lib/hooks/useBranding'
 import { createClient } from '@/lib/supabase/client'
-import Image from 'next/image'
 
 export function HotelSettings() {
     const [loading, setLoading] = useState(false)
@@ -23,14 +23,22 @@ export function HotelSettings() {
     const supabase = createClient()
 
     const [formData, setFormData] = useState({
-        name: 'StayManager Hotel',
-        address: '123 Hospitality Lane, Resort City',
-        checkIn: '14:00',
-        checkOut: '11:00',
-        currency: 'IDR',
-        description: 'A luxury stay experience.',
-        cancellationPolicy: 'Free cancellation up to 24 hours before check-in.'
+        name: '', address: '', checkIn: '14:00', checkOut: '12:00',
+        currency: 'IDR', description: '', cancellationPolicy: '', paymentInstructions: ''
     })
+    const [settingsId, setSettingsId] = useState<string | null>(null)
+
+    useEffect(() => {
+        let active = true
+        supabase.from('hotel_settings').select('id, property_info, brand_name').limit(1).single()
+            .then(({ data, error }) => {
+                if (!active) return
+                if (error) { toast.error('Unable to load hotel settings'); return }
+                setSettingsId(data.id)
+                setFormData(previous => ({ ...previous, name: data.brand_name, ...data.property_info }))
+            })
+        return () => { active = false }
+    }, [supabase])
 
     const [brandingData, setBrandingData] = useState({
         brandName: branding.brandName,
@@ -44,10 +52,19 @@ export function HotelSettings() {
     }, [branding])
 
     const handleSave = async () => {
+        if (!settingsId) return
         setLoading(true)
-        await new Promise(resolve => setTimeout(resolve, 1500))
-        setLoading(false)
-        toast.success('Hotel configuration saved')
+        try {
+            const { error } = await supabase.from('hotel_settings')
+                .update({ property_info: formData, updated_at: new Date().toISOString() })
+                .eq('id', settingsId).select('id').single()
+            if (error) throw error
+            toast.success('Hotel configuration saved')
+        } catch {
+            toast.error('Hotel settings were not saved')
+        } finally {
+            setLoading(false)
+        }
     }
 
     const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -205,7 +222,7 @@ export function HotelSettings() {
                                 {logoPreview ? (
                                     <>
                                         
-                                        <img
+                                        <Image unoptimized width={96} height={96}
                                             src={logoPreview}
                                             alt="Logo preview"
                                             className="w-full h-full object-contain p-2"
@@ -372,6 +389,12 @@ export function HotelSettings() {
                     </div>
 
                     <div className="space-y-2">
+                        <Label htmlFor="paymentInstructions">Payment instructions for guests</Label>
+                        <Textarea id="paymentInstructions" value={formData.paymentInstructions}
+                            onChange={e => setFormData({ ...formData, paymentInstructions: e.target.value })}
+                            placeholder="Leave blank to refer guests to the front desk" />
+                    </div>
+                    <div className="space-y-2">
                         <Label htmlFor="cancellation">Cancellation Policy</Label>
                         <Textarea
                             id="cancellation"
@@ -384,7 +407,7 @@ export function HotelSettings() {
                     </div>
 
                     <div className="pt-4 flex justify-end">
-                        <Button onClick={handleSave} disabled={loading}>
+                        <Button onClick={handleSave} disabled={loading || !settingsId}>
                             {loading ? (
                                 <>
                                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />

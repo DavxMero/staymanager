@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import {
   Eye,
   Search,
@@ -31,7 +31,7 @@ import {
 } from '@/components/ui/table'
 import { Invoice } from '@/types'
 
-const invoiceAmount = (inv: Invoice) => Number(inv.total_amount ?? inv.amount ?? 0)
+const invoiceAmount = (inv: Invoice) => Number(inv.total_amount ?? 0)
 
 interface SortConfig {
   key: keyof Invoice | null
@@ -40,7 +40,7 @@ interface SortConfig {
 
 const statusVariants: Record<string, string> = {
   paid: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
-  pending: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300",
+  sent: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300",
   overdue: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
 }
 
@@ -158,7 +158,9 @@ export function EnhancedInvoicesTable({
               <SelectContent>
                 <SelectItem value="all">All Statuses</SelectItem>
                 <SelectItem value="paid">Paid</SelectItem>
-                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="sent">Sent</SelectItem>
+                <SelectItem value="draft">Draft</SelectItem>
+                <SelectItem value="cancelled">Cancelled</SelectItem>
                 <SelectItem value="overdue">Overdue</SelectItem>
               </SelectContent>
             </Select>
@@ -237,7 +239,7 @@ export function EnhancedInvoicesTable({
                     <TableCell>{invoice.created_at ? new Date(invoice.created_at).toLocaleDateString() : 'N/A'}</TableCell>
                     <TableCell className="text-right font-medium">{formatCurrencyCompat(invoiceAmount(invoice))}</TableCell>
                     <TableCell>
-                      <Badge className={statusVariants[invoice.status] || statusVariants.pending}>
+                      <Badge className={statusVariants[invoice.status] || statusVariants.sent}>
                         {invoice.status.charAt(0).toUpperCase() + invoice.status.slice(1)}
                       </Badge>
                     </TableCell>

@@ -36,17 +36,18 @@ export function usePermissions(): UserPermissions {
             permissions
           )
         `)
-                .eq('user_id', user.id);
+                .eq('user_id', user.id)
+                .returns<{ role: { name: string; permissions: string[] } }[]>();
 
             if (!userRoles || userRoles.length === 0) {
                 setState({ permissions: [], roles: [], loading: false });
                 return;
             }
 
-            const roles = userRoles.map((ur: any) => ur.role.name);
+            const roles = userRoles.map((ur) => ur.role.name);
             const allPermissions = new Set<string>();
 
-            userRoles.forEach((ur: any) => {
+            userRoles.forEach((ur) => {
                 const perms = ur.role.permissions || [];
                 perms.forEach((p: string) => allPermissions.add(p));
             });

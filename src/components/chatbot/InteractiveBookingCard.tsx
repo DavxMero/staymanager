@@ -1,7 +1,7 @@
 ﻿'use client';
 
 import { motion } from 'framer-motion';
-import { Calendar, Users, BedDouble, DollarSign, Check } from 'lucide-react';
+import { Users, BedDouble, Check } from 'lucide-react';
 import { useState } from 'react';
 
 interface BookingInfo {

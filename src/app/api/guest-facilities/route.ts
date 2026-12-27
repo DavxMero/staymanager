@@ -1,23 +1,6 @@
+import { z } from 'zod'
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-
-if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('Missing Supabase credentials:', { 
-    url: !!supabaseUrl, 
-    serviceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  })
-}
-
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
+import { serviceClient as supabaseAdmin, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
 export async function GET(request: NextRequest) {
   try {
@@ -36,6 +19,11 @@ export async function GET(request: NextRequest) {
       .select('*')
       .order('created_at', { ascending: false })
 
+    if (!hasPermission(ctx, 'guests', 'occupancy', 'operations')) {
+      const { data: guest, error } = await supabaseAdmin.from('guests').select('id').eq('user_id', ctx.userId).maybeSingle()
+      if (error || !guest) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      query = query.eq('guest_id', guest.id)
+    }
     if (guest_id) {
       query = query.eq('guest_id', guest_id)
     }
@@ -82,11 +70,30 @@ export async function POST(request: NextRequest) {
       room_id,
       service_type,
       description,
-      items = [],
+      items: rawItems = [],
       priority = 'medium',
       estimated_completion,
       notes
     } = body
+
+    const staff = hasPermission(ctx, 'guests', 'occupancy', 'operations', 'staff')
+    if (!staff || body.service_id) {
+      if (!reservation_id || !Number.isSafeInteger(body.service_id) || body.service_id < 1 || !Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 100) {
+        return NextResponse.json({ error: 'Select a service and an active stay' }, { status: 400 })
+      }
+      let stay = supabaseAdmin.from('reservations').select('id,guest_id,room_id,guests!inner(user_id)')
+        .eq('id', reservation_id).eq('status', 'checked-in')
+      if (!staff) stay = stay.eq('guests.user_id', ctx.userId)
+      const { data: verified } = await stay.maybeSingle()
+      if (!verified || verified.guest_id !== guest_id || verified.room_id !== room_id) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+      const { data, error } = await supabaseAdmin.rpc('order_service', {
+        p_reservation: verified.id, p_service: body.service_id, p_quantity: body.quantity, p_notes: notes || null
+      })
+      if (error) return NextResponse.json({ error: 'Could not save service and bill' }, { status: 409 })
+      return NextResponse.json({ success: true, data: { id: data } })
+    }
 
     if (!guest_id || !room_id || !service_type || !description) {
       return NextResponse.json({ 
@@ -94,7 +101,15 @@ export async function POST(request: NextRequest) {
       }, { status: 400 })
     }
 
-    const total_cost = items.reduce((sum: number, item: any) => sum + (item.total_price || 0), 0)
+    const parsed = z.array(z.object({
+      item_name: z.string().trim().min(1),
+      category: z.string().optional(),
+      quantity: z.number().int().positive(),
+      unit_price: z.number().finite().nonnegative(),
+    })).safeParse(rawItems)
+    if (!parsed.success) return NextResponse.json({ error: 'Invalid service items' }, { status: 400 })
+    const items = parsed.data.map(item => ({ ...item, total_price: item.quantity * item.unit_price }))
+    const total_cost = items.reduce((sum, item) => sum + item.total_price, 0)
 
     const requestData = {
       guest_id,
@@ -124,7 +139,7 @@ export async function POST(request: NextRequest) {
     const requestId = data?.[0]?.id
 
     if (items.length > 0 && requestId) {
-      const itemsData = items.map((item: any) => ({
+      const itemsData = items.map((item) => ({
         request_id: requestId,
         item_name: item.item_name,
         quantity: item.quantity,
@@ -166,7 +181,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Request ID is required' }, { status: 400 })
     }
 
-    const allowed = ['service_type', 'description', 'items', 'priority', 'status', 'estimated_completion', 'actual_completion', 'notes', 'total_cost', 'assigned_to']
+    const allowed = ['service_type', 'description', 'priority', 'status', 'estimated_completion', 'actual_completion', 'notes', 'total_cost', 'assigned_to']
     const updateData: Record<string, unknown> = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)))
 
     updateData.updated_at = new Date().toISOString()

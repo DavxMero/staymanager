@@ -1,11 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
 
 export async function GET(
     request: NextRequest,
@@ -39,7 +34,7 @@ export async function GET(
             success: true,
             data: data
         })
-    } catch (error) {
+    } catch {
         return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
     }
 }
@@ -55,43 +50,23 @@ export async function PUT(
 
         const { id } = await params
         const body = await request.json()
-        const { status, items, ...updates } = body
-
-        const { error: headerError } = await supabase
-            .from('inventory_purchase_orders')
-            .update({ status, ...updates })
-            .eq('id', id)
-
-        if (headerError) throw headerError
-
-        if (items && Array.isArray(items)) {
-            await supabase
-                .from('inventory_purchase_order_items')
-                .delete()
-                .eq('po_id', id)
-
-            if (items.length > 0) {
-                const itemsToInsert = items.map((item: any) => ({
-                    po_id: id,
-                    item_id: item.item_id,
-                    quantity_ordered: item.quantity_ordered,
-                    unit_cost: item.unit_cost
-                }))
-
-                const { error: itemsError } = await supabase
-                    .from('inventory_purchase_order_items')
-                    .insert(itemsToInsert)
-
-                if (itemsError) throw itemsError
-            }
+        if (!/^[1-9]\d*$/.test(id) || body.status === 'received') {
+            return NextResponse.json({ error: 'Invalid order or status. Use the receive action for deliveries.' }, { status: 400 })
+        }
+        const { error } = await supabase.rpc('save_order', {
+            p_order: id, p_actor: ctx.userId, p_data: body,
+        })
+        if (error) {
+            console.error('Purchase order update failed', error.code)
+            return NextResponse.json({ error: 'Order unavailable or changes invalid. Refresh and check items.' }, { status: 409 })
         }
 
         return NextResponse.json({
             success: true,
             message: 'Purchase Order updated successfully'
         })
-    } catch (error: any) {
+    } catch (error) {
         console.error('Error updating PO:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: 'Failed to update order' }, { status: 500 })
     }
 }

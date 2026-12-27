@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,7 +19,6 @@ export default function SignUpPage() {
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [loading, setLoading] = useState(false);
     const [success, setSuccess] = useState(false);
-    const router = useRouter();
     const supabase = createClient();
 
     const handleSignUp = async (e: React.FormEvent) => {
@@ -39,7 +37,7 @@ export default function SignUpPage() {
         setLoading(true);
 
         try {
-            const { data, error } = await supabase.auth.signUp({
+            const { error } = await supabase.auth.signUp({
                 email,
                 password,
                 options: {
@@ -51,50 +49,14 @@ export default function SignUpPage() {
 
             if (error) throw error;
 
-            if (data.user) {
-                const { data: guestRole } = await supabase
-                    .from('roles')
-                    .select('id')
-                    .eq('name', 'guest')
-                    .single();
-
-                if (guestRole) {
-                    await supabase
-                        .from('user_roles')
-                        .insert({
-                            user_id: data.user.id,
-                            role_id: guestRole.id
-                        });
-                    console.log('✅ Assigned guest role to new user');
-                }
-
-                
-                const { data: existingGuest } = await supabase
-                    .from('guests')
-                    .select('id')
-                    .eq('user_id', data.user.id)
-                    .maybeSingle();
-
-                if (!existingGuest) {
-                    await supabase
-                        .from('guests')
-                        .insert({
-                            full_name: fullName,
-                            email: email,
-                            user_id: data.user.id,
-                        });
-                    console.log('✅ Created guest profile for new user');
-                }
-            }
-
             setSuccess(true);
             toast.success('Account created! Redirecting to chatbot...');
 
             setTimeout(() => {
                 window.location.href = '/chatbot';
             }, 2000);
-        } catch (error: any) {
-            toast.error('Failed to create account', { description: error.message });
+        } catch (error) {
+            toast.error('Failed to create account', { description: error instanceof Error ? error.message : 'Please try again.' });
         } finally {
             setLoading(false);
         }
@@ -149,8 +111,8 @@ export default function SignUpPage() {
                                         },
                                     });
                                     if (error) throw error;
-                                } catch (error: any) {
-                                    toast.error('Failed to sign up with Google', { description: error.message });
+                                } catch (error) {
+                                    toast.error('Failed to sign up with Google', { description: error instanceof Error ? error.message : 'Please try again.' });
                                     setLoading(false);
                                 }
                             }}

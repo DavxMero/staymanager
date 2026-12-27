@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from "react"
+import { useRef, useCallback, useState, useEffect } from "react"
 import { motion } from "framer-motion"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -8,14 +8,6 @@ import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog"
 import {
   Table,
   TableBody,
@@ -31,7 +23,6 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
-import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
@@ -50,76 +41,44 @@ import {
   AreaChart
 } from "recharts"
 import {
-  FileText,
-  Download,
-  Calendar,
-  TrendingUp,
-  TrendingDown,
-  DollarSign,
-  Users,
-  Star,
-  AlertTriangle,
+  Download, TrendingUp, DollarSign,
+  Users, AlertTriangle,
   CheckCircle,
-  Clock,
-  Eye,
-  Filter,
-  Mail,
-  BarChart3,
+  Clock, BarChart3,
   PieChart as PieChartIcon,
   FileBarChart,
-  CalendarDays,
-  UserCheck,
-  UserX,
-  MessageSquare,
-  Wrench,
+  CalendarDays, Wrench,
   Target,
-  Crown,
-  Heart,
-  RefreshCw,
+  Crown, RefreshCw,
   Loader2
 } from "lucide-react"
-import { format, startOfMonth, endOfMonth } from "date-fns"
+import { format, startOfMonth, endOfMonth, parseISO } from "date-fns"
+import { hotelDay } from '@/lib/stays'
 import { toast } from "sonner"
 import { exportReportToCSV, exportReportToPDF } from "@/lib/report-export"
 import {
   formatReportCurrency,
   formatPercentage,
-  calculateGrowthRate,
-  getPeriodComparisonText
+  type AnalyticsData
 } from "@/lib/reportingUtils"
 
 const COLORS = ['#8884d8', '#82ca9d', '#ffc658', '#ff7300', '#00ff00', '#0088fe']
-
-interface AnalyticsData {
-  summary: {
-    totalRevenue: number
-    totalBookings: number
-    currentOccupancyRate: number
-    adr: number
-    revpar: number
-    totalRooms: number
-    occupiedRooms: number
-  }
-  revenueData: any[]
-  roomTypeRevenue: any[]
-  checkInOutData: any[]
-  roomServiceStats: any
-  housekeepingStats: any
-  roomIssues: any[]
-  billingItems: any[]
-}
 
 export default function ReportsPage() {
   const [analyticsData, setAnalyticsData] = useState<AnalyticsData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [dateRange, setDateRange] = useState({
-    startDate: format(startOfMonth(new Date()), 'yyyy-MM-dd'),
-    endDate: format(endOfMonth(new Date()), 'yyyy-MM-dd')
+    startDate: format(startOfMonth(parseISO(hotelDay())), 'yyyy-MM-dd'),
+    endDate: format(endOfMonth(parseISO(hotelDay())), 'yyyy-MM-dd')
   })
   const [roomTypeFilter, setRoomTypeFilter] = useState('all')
 
-  const fetchAnalyticsData = async () => {
+  const pendingRequest = useRef<AbortController | null>(null)
+  const fetchAnalyticsData = useCallback(async () => {
+    pendingRequest.current?.abort()
+    const request = new AbortController()
+    pendingRequest.current = request
     try {
       setLoading(true)
       setError(null)
@@ -130,8 +89,9 @@ export default function ReportsPage() {
         roomType: roomTypeFilter
       })
 
-      const response = await fetch(`/api/reports/analytics?${params}`)
+      const response = await fetch(`/api/reports/analytics?${params}`, { signal: request.signal })
       const result = await response.json()
+      if (request.signal.aborted) return
 
       if (!response.ok) {
         throw new Error(result.error || 'Failed to fetch analytics data')
@@ -143,20 +103,27 @@ export default function ReportsPage() {
         throw new Error(result.error || 'Failed to load analytics data')
       }
     } catch (err) {
+      if (request.signal.aborted) return
       console.error('Error fetching analytics:', err)
       setError(err instanceof Error ? err.message : 'Failed to load analytics data')
       toast.error('Failed to fetch analytics data. Please try again.')
     } finally {
-      setLoading(false)
+      if (!request.signal.aborted) setLoading(false)
     }
-  }
-
-  useEffect(() => {
-    fetchAnalyticsData()
   }, [dateRange, roomTypeFilter])
 
+  useEffect(() => {
+    void fetchAnalyticsData()
+    return () => pendingRequest.current?.abort()
+  }, [fetchAnalyticsData])
+
   const handleDateRangeChange = (field: 'startDate' | 'endDate', value: string) => {
-    setDateRange(prev => ({ ...prev, [field]: value }))
+    if (!value) return
+    setDateRange(prev => {
+      const next = { ...prev, [field]: value }
+      if (next.startDate > next.endDate) next[field === 'startDate' ? 'endDate' : 'startDate'] = value
+      return next
+    })
   }
 
   const handleExport = async (type: 'pdf' | 'excel') => {
@@ -257,11 +224,11 @@ export default function ReportsPage() {
             Reports & Analytics
           </h1>
           <p className="text-muted-foreground text-lg mt-2">
-            Managerial report for a selected period — occupancy, revenue, ADR/RevPAR, and operations. Pick a date range, then export as PDF/Excel for monthly reporting.
+            Managerial report for a selected period — occupancy, revenue, ADR/RevPAR, and operations. Pick a date range, then export as PDF/CSV for monthly reporting.
           </p>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={fetchAnalyticsData}>
             <RefreshCw className="h-4 w-4 mr-2" />
             Refresh
@@ -274,7 +241,7 @@ export default function ReportsPage() {
 
           <Button className="gap-2" variant="outline" onClick={() => handleExport('excel')}>
             <Download className="h-4 w-4" />
-            Export Excel
+            Export CSV
           </Button>
         </div>
       </div>
@@ -309,15 +276,12 @@ export default function ReportsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Room Types</SelectItem>
-                <SelectItem value="Presidential">Presidential Suite</SelectItem>
-                <SelectItem value="Suite">Suite</SelectItem>
-                <SelectItem value="Deluxe">Deluxe</SelectItem>
-                <SelectItem value="Standard">Standard</SelectItem>
+                {analyticsData.roomTypes.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
           <p className="text-sm text-muted-foreground ml-auto">
-            Showing data for <span className="font-medium text-foreground">{format(new Date(dateRange.startDate), 'dd MMM yyyy')}</span> – <span className="font-medium text-foreground">{format(new Date(dateRange.endDate), 'dd MMM yyyy')}</span>
+            Showing data for <span className="font-medium text-foreground">{format(parseISO(dateRange.startDate), 'dd MMM yyyy')}</span> – <span className="font-medium text-foreground">{format(parseISO(dateRange.endDate), 'dd MMM yyyy')}</span>
           </p>
         </CardContent>
       </Card>
@@ -469,8 +433,8 @@ export default function ReportsPage() {
                     <YAxis yAxisId="right" orientation="right" />
                     <Tooltip
                       formatter={(value, name) => [
-                        name === 'revenue' ? formatReportCurrency(value as number) : value,
-                        name === 'revenue' ? 'Revenue' : 'Bookings'
+                        name === 'Revenue' ? formatReportCurrency(value as number) : value,
+                        name === 'Revenue' ? 'Revenue' : 'Bookings'
                       ]}
                     />
                     <Legend />
@@ -668,8 +632,8 @@ export default function ReportsPage() {
 
                 <div className="flex justify-between items-center p-3 bg-muted rounded-lg">
                   <div>
-                    <p className="text-sm font-medium">Room Service Revenue</p>
-                    <p className="text-lg font-bold text-blue-600">{analyticsData.billingItems.length} items</p>
+                    <p className="text-sm font-medium">Paid extra charges</p>
+                    <p className="text-lg font-bold text-blue-600">{formatReportCurrency(analyticsData.paidExtras)}</p>
                   </div>
                   <TrendingUp className="h-5 w-5 text-blue-500" />
                 </div>
@@ -725,90 +689,19 @@ export default function ReportsPage() {
             </Card>
 
             
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <UserCheck className="h-5 w-5 text-green-600" />
-                  Check-In Statistics
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="flex items-center justify-between p-3 bg-green-50 dark:bg-green-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle className="h-5 w-5 text-green-600" />
-                    <span className="font-medium">On-Time Check-ins</span>
-                  </div>
-                  <span className="text-lg font-bold text-green-600">87%</span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-5 w-5 text-blue-600" />
-                    <span className="font-medium">Early Check-ins</span>
-                  </div>
-                  <span className="text-lg font-bold text-blue-600">23%</span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-orange-50 dark:bg-orange-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-5 w-5 text-orange-600" />
-                    <span className="font-medium">Late Check-ins</span>
-                  </div>
-                  <span className="text-lg font-bold text-orange-600">15%</span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-red-50 dark:bg-red-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <UserX className="h-5 w-5 text-red-600" />
-                    <span className="font-medium">No-Shows</span>
-                  </div>
-                  <span className="text-lg font-bold text-red-600">3.2%</span>
-                </div>
-              </CardContent>
-            </Card>
-
-            
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <UserX className="h-5 w-5 text-orange-600" />
-                  Check-Out Statistics
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="flex items-center justify-between p-3 bg-green-50 dark:bg-green-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle className="h-5 w-5 text-green-600" />
-                    <span className="font-medium">On-Time Check-outs</span>
-                  </div>
-                  <span className="text-lg font-bold text-green-600">92%</span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-5 w-5 text-blue-600" />
-                    <span className="font-medium">Late Check-outs</span>
-                  </div>
-                  <span className="text-lg font-bold text-blue-600">8%</span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-purple-50 dark:bg-purple-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <Heart className="h-5 w-5 text-purple-600" />
-                    <span className="font-medium">Guest Satisfaction</span>
-                  </div>
-                  <span className="text-lg font-bold text-purple-600">4.7/5</span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-yellow-50 dark:bg-yellow-950/40 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <Target className="h-5 w-5 text-yellow-600" />
-                    <span className="font-medium">Return Guests</span>
-                  </div>
-                  <span className="text-lg font-bold text-yellow-600">34%</span>
-                </div>
-              </CardContent>
-            </Card>
+            {(['checkIns', 'checkOuts'] as const).map(key => (
+              <Card key={key}>
+                <CardHeader>
+                  <CardTitle>{key === 'checkIns' ? 'Scheduled arrivals' : 'Scheduled departures'}</CardTitle>
+                </CardHeader>
+                <CardContent className="flex items-baseline gap-3">
+                  <span className="text-3xl font-bold tabular-nums">
+                    {analyticsData.checkInOutData.reduce((total, day) => total + day[key], 0)}
+                  </span>
+                  <span className="text-muted-foreground text-sm">Across the {analyticsData.checkInOutData.length} days shown</span>
+                </CardContent>
+              </Card>
+            ))}
           </motion.div>
         </TabsContent>
 
@@ -824,7 +717,7 @@ export default function ReportsPage() {
               <Card>
                 <CardContent className="p-6 text-center">
                   <div className="text-3xl font-bold text-red-600 mb-2">
-                    {analyticsData.roomIssues.filter((issue: any) => issue.priority === 'high' || issue.priority === 'urgent').length}
+                    {analyticsData.roomIssues.filter((issue) => issue.priority === 'high' || issue.priority === 'urgent').length}
                   </div>
                   <AlertTriangle className="h-8 w-8 text-red-600 mx-auto mb-2" />
                   <p className="text-sm text-muted-foreground">High Priority Issues</p>
@@ -833,7 +726,7 @@ export default function ReportsPage() {
               <Card>
                 <CardContent className="p-6 text-center">
                   <div className="text-3xl font-bold text-blue-600 mb-2">
-                    {analyticsData.roomIssues.filter((issue: any) => issue.status === 'in-progress').length}
+                    {analyticsData.roomIssues.filter((issue) => issue.status === 'in-progress').length}
                   </div>
                   <Clock className="h-8 w-8 text-blue-600 mx-auto mb-2" />
                   <p className="text-sm text-muted-foreground">In Progress</p>
@@ -842,7 +735,7 @@ export default function ReportsPage() {
               <Card>
                 <CardContent className="p-6 text-center">
                   <div className="text-3xl font-bold text-green-600 mb-2">
-                    {analyticsData.roomIssues.filter((issue: any) => issue.status === 'completed').length}
+                    {analyticsData.roomIssues.filter((issue) => issue.status === 'completed').length}
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-600 mx-auto mb-2" />
                   <p className="text-sm text-muted-foreground">Resolved</p>
@@ -850,7 +743,9 @@ export default function ReportsPage() {
               </Card>
               <Card>
                 <CardContent className="p-6 text-center">
-                  <div className="text-3xl font-bold text-purple-600 mb-2">24h</div>
+                  <div className="text-3xl font-bold text-purple-600 mb-2">
+                    {analyticsData.averageResolutionHours === null ? 'N/A' : analyticsData.averageResolutionHours.toFixed(1) + 'h'}
+                  </div>
                   <Wrench className="h-8 w-8 text-purple-600 mx-auto mb-2" />
                   <p className="text-sm text-muted-foreground">Avg Resolution Time</p>
                 </CardContent>
@@ -874,11 +769,11 @@ export default function ReportsPage() {
                       <TableHead>Priority</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Assigned To</TableHead>
-                      <TableHead>Est. Fix</TableHead>
+                      <TableHead>Completed</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {analyticsData.roomIssues.map((issue: any) => (
+                    {analyticsData.roomIssues.map((issue) => (
                       <TableRow key={issue.id}>
                         <TableCell className="font-medium">{issue.room}</TableCell>
                         <TableCell>{issue.issue}</TableCell>
@@ -894,7 +789,7 @@ export default function ReportsPage() {
                         </TableCell>
                         <TableCell>{issue.assignedTo}</TableCell>
                         <TableCell className="text-sm text-muted-foreground">
-                          {issue.estimatedFix ? format(new Date(issue.estimatedFix), 'dd MMM, HH:mm') : 'TBD'}
+                          {issue.completedAt ? format(new Date(issue.completedAt), 'dd MMM, HH:mm') : 'Pending'}
                         </TableCell>
                       </TableRow>
                     ))}

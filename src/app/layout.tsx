@@ -77,7 +77,7 @@ export default function RootLayout({
           <BrandingProvider>
             <SidebarProvider>
               <AppSidebar />
-              <main className="w-full">
+              <main className="w-full min-w-0">
                 <GlobalSidebarTrigger className="ml-4 mt-4" />
                 <div className="p-4">
                   <PageTransition>

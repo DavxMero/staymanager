@@ -10,32 +10,39 @@ interface MarkdownMessageProps {
     isStreaming?: boolean;
 }
 
+// react-markdown includes a syntax-tree node that is not a DOM attribute.
+function htmlProps<T extends { node?: unknown }>(props: T) {
+    const attributes = { ...props };
+    delete attributes.node;
+    return attributes;
+}
+
 const components: Components = {
-    h1: ({ node: _n, ...props }) => <h1 className="text-2xl font-bold mb-3 mt-4 text-gray-900 dark:text-white" {...props} />,
-    h2: ({ node: _n, ...props }) => <h2 className="text-xl font-bold mb-3 mt-3 text-gray-900 dark:text-white" {...props} />,
-    h3: ({ node: _n, ...props }) => <h3 className="text-lg font-semibold mb-2 mt-2 text-gray-800 dark:text-gray-100" {...props} />,
-    p: ({ node: _n, ...props }) => <p className="mb-2 leading-relaxed text-gray-800 dark:text-gray-200" {...props} />,
-    ul: ({ node: _n, ...props }) => <ul className="list-disc list-inside mb-3 space-y-1.5 ml-2" {...props} />,
-    ol: ({ node: _n, ...props }) => <ol className="list-decimal list-inside mb-3 space-y-1.5 ml-2" {...props} />,
-    li: ({ node: _n, ...props }) => <li className="text-gray-800 dark:text-gray-200 leading-relaxed" {...props} />,
-    strong: ({ node: _n, ...props }) => <strong className="font-bold text-gray-900 dark:text-white" {...props} />,
-    em: ({ node: _n, ...props }) => <em className="italic text-gray-800 dark:text-gray-200" {...props} />,
-    code: ({ node: _n, inline, ...props }: any) =>
-        inline ? (
-            <code className="bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-sm font-mono text-blue-600 dark:text-blue-400" {...props} />
+    h1: (props) => <h1 className="text-2xl font-bold mb-3 mt-4 text-gray-900 dark:text-white" {...htmlProps(props)} />,
+    h2: (props) => <h2 className="text-xl font-bold mb-3 mt-3 text-gray-900 dark:text-white" {...htmlProps(props)} />,
+    h3: (props) => <h3 className="text-lg font-semibold mb-2 mt-2 text-gray-800 dark:text-gray-100" {...htmlProps(props)} />,
+    p: (props) => <p className="mb-2 leading-relaxed text-gray-800 dark:text-gray-200" {...htmlProps(props)} />,
+    ul: (props) => <ul className="list-disc list-inside mb-3 space-y-1.5 ml-2" {...htmlProps(props)} />,
+    ol: (props) => <ol className="list-decimal list-inside mb-3 space-y-1.5 ml-2" {...htmlProps(props)} />,
+    li: (props) => <li className="text-gray-800 dark:text-gray-200 leading-relaxed" {...htmlProps(props)} />,
+    strong: (props) => <strong className="font-bold text-gray-900 dark:text-white" {...htmlProps(props)} />,
+    em: (props) => <em className="italic text-gray-800 dark:text-gray-200" {...htmlProps(props)} />,
+    code: (props) =>
+        !props.className?.includes('language-') && !String(props.children).includes('\n') ? (
+            <code className="bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-sm font-mono text-blue-600 dark:text-blue-400" {...htmlProps(props)} />
         ) : (
-            <code className="block bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-sm font-mono overflow-x-auto mb-3 text-gray-800 dark:text-gray-200" {...props} />
+            <code className="block bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-sm font-mono overflow-x-auto mb-3 text-gray-800 dark:text-gray-200" {...htmlProps(props)} />
         ),
-    blockquote: ({ node: _n, ...props }) => (
+    blockquote: (props) => (
         <blockquote
             className="border-l-4 border-blue-500 dark:border-blue-400 pl-4 py-2 my-3 bg-blue-50 dark:bg-blue-950/30 text-gray-700 dark:text-gray-300 italic"
-            {...props}
+            {...htmlProps(props)}
         />
     ),
-    a: ({ node: _n, ...props }) => (
-        <a className="text-blue-600 dark:text-blue-400 hover:underline font-medium" target="_blank" rel="noopener noreferrer" {...props} />
+    a: (props) => (
+        <a className="text-blue-600 dark:text-blue-400 hover:underline font-medium" target="_blank" rel="noopener noreferrer" {...htmlProps(props)} />
     ),
-    hr: ({ node: _n, ...props }) => <hr className="my-4 border-gray-300 dark:border-gray-600" {...props} />,
+    hr: (props) => <hr className="my-4 border-gray-300 dark:border-gray-600" {...htmlProps(props)} />,
 };
 
 export function MarkdownMessage({ content, isStreaming = false }: MarkdownMessageProps) {

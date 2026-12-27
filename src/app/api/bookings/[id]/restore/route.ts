@@ -22,7 +22,7 @@ export async function POST(
 
         const { data: reservation } = await supabase
             .from('reservations')
-            .select('id, status, guest_email')
+            .select('id, status, guest_email, payment_status')
             .eq('id', id)
             .maybeSingle();
 
@@ -30,7 +30,8 @@ export async function POST(
             return NextResponse.json({ error: 'Reservasi tidak ditemukan' }, { status: 404 });
         }
 
-        if (!canManageBookings(ctx) && !ownsReservation(ctx, reservation.guest_email)) {
+        const staff = canManageBookings(ctx);
+        if (!staff && !ownsReservation(ctx, reservation.guest_email)) {
             return NextResponse.json(
                 { error: 'Anda tidak memiliki akses untuk memulihkan reservasi ini' },
                 { status: 403 },
@@ -44,7 +45,11 @@ export async function POST(
             );
         }
 
-        const { data: updated, error } = await supabase
+        if (!staff && reservation.payment_status !== 'pending') {
+            return NextResponse.json({ error: 'Hubungi resepsionis untuk perubahan reservasi dengan pembayaran.' }, { status: 403 });
+        }
+
+        const change = supabase
             .from('reservations')
             .update({
                 status: 'confirmed',
@@ -54,9 +59,9 @@ export async function POST(
                 updated_at: new Date().toISOString(),
             })
             .eq('id', id)
-            .eq('status', 'cancelled')
-            .select()
-            .maybeSingle();
+            .eq('status', 'cancelled');
+        if (!staff) change.eq('payment_status', 'pending').eq('guest_email', reservation.guest_email);
+        const { data: updated, error } = await change.select().maybeSingle();
 
         if (error) {
             

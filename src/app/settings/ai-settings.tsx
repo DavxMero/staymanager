@@ -1,32 +1,52 @@
 'use client'
 
-import React, { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { toast } from 'sonner'
-import { Bot, Sparkles, FileText, Upload, Save, Loader2 } from 'lucide-react'
+import { Bot, Save, Loader2 } from 'lucide-react'
+
+import { createClient } from '@/lib/supabase/client'
+import { chatConfigSchema, type ChatConfig } from '@/lib/chat-config'
 
 export function AISettings() {
     const [loading, setLoading] = useState(false)
+    const [settingsId, setSettingsId] = useState<string | null>(null)
+    const [config, setConfig] = useState<ChatConfig>(() => chatConfigSchema.parse({}))
 
-    const [config, setConfig] = useState({
-        model: 'gemini-2.5-flash',
-        personality: 'professional',
-        temperature: 0.7,
-        enableBooking: true,
-        systemPrompt: 'You are a helpful hotel concierge for StayManager Hotel. Be polite, professional, and concise.'
-    })
+    useEffect(() => {
+        let active = true
+        createClient().from('hotel_settings').select('id, chat_config').limit(1).single()
+            .then(({ data, error }) => {
+                if (!active) return
+                const parsed = chatConfigSchema.safeParse(data?.chat_config)
+                if (error || !parsed.success || !data) {
+                    toast.error('Unable to load AI settings')
+                    return
+                }
+                setConfig(parsed.data)
+                setSettingsId(data.id)
+            })
+        return () => { active = false }
+    }, [])
 
     const handleSave = async () => {
+        if (!settingsId || loading) return
         setLoading(true)
-        await new Promise(resolve => setTimeout(resolve, 1500))
-        setLoading(false)
-        toast.success('AI configuration updated')
+        try {
+            const { error } = await createClient().from('hotel_settings')
+                .update({ chat_config: config, updated_at: new Date().toISOString() })
+                .eq('id', settingsId).select('id').single()
+            if (error) throw error
+            toast.success('AI configuration updated')
+        } catch {
+            toast.error('AI settings were not saved')
+        } finally {
+            setLoading(false)
+        }
     }
 
     return (
@@ -46,10 +66,11 @@ export function AISettings() {
                         <div className="space-y-2">
                             <Label htmlFor="model">AI Model</Label>
                             <Select
+                                disabled={!settingsId || loading}
                                 value={config.model}
-                                onValueChange={(val) => setConfig({ ...config, model: val })}
+                                onValueChange={(val) => setConfig({ ...config, model: val as ChatConfig['model'] })}
                             >
-                                <SelectTrigger>
+                                <SelectTrigger id="model">
                                     <SelectValue placeholder="Select model" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -62,10 +83,11 @@ export function AISettings() {
                         <div className="space-y-2">
                             <Label htmlFor="personality">Personality Tone</Label>
                             <Select
+                                disabled={!settingsId || loading}
                                 value={config.personality}
-                                onValueChange={(val) => setConfig({ ...config, personality: val })}
+                                onValueChange={(val) => setConfig({ ...config, personality: val as ChatConfig['personality'] })}
                             >
-                                <SelectTrigger>
+                                <SelectTrigger id="personality">
                                     <SelectValue placeholder="Select tone" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -79,81 +101,21 @@ export function AISettings() {
 
                     <div className="flex items-center justify-between border p-4 rounded-lg">
                         <div className="space-y-0.5">
-                            <Label className="text-base">Enable Booking Capability</Label>
+                            <Label htmlFor="enableBooking" className="text-base">Enable Booking Capability</Label>
                             <p className="text-sm text-muted-foreground">
-                                Allow the AI to check availability and create reservations
+                                Allow guests to create new reservations in chat. Availability and existing bookings remain accessible.
                             </p>
                         </div>
                         <Switch
+                            id="enableBooking"
+                            disabled={!settingsId || loading}
                             checked={config.enableBooking}
                             onCheckedChange={(checked) => setConfig({ ...config, enableBooking: checked })}
                         />
                     </div>
 
-                    <div className="space-y-2">
-                        <Label htmlFor="systemPrompt">System Prompt Override</Label>
-                        <Textarea
-                            id="systemPrompt"
-                            value={config.systemPrompt}
-                            onChange={(e) => setConfig({ ...config, systemPrompt: e.target.value })}
-                            rows={4}
-                            className="font-mono text-sm"
-                        />
-                        <p className="text-xs text-muted-foreground">
-                            Core instructions for the AI. Be careful when editing this.
-                        </p>
-                    </div>
-                </CardContent>
-            </Card>
-
-            <Card>
-                <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                        <FileText className="h-5 w-5" />
-                        Knowledge Base
-                    </CardTitle>
-                    <CardDescription>
-                        Upload documents to train the AI about your specific hotel details
-                    </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                    <div className="border-2 border-dashed rounded-lg p-8 text-center hover:bg-muted/50 transition-colors cursor-pointer">
-                        <div className="flex flex-col items-center gap-2">
-                            <Upload className="h-8 w-8 text-muted-foreground" />
-                            <h3 className="font-semibold">Upload Documents</h3>
-                            <p className="text-sm text-muted-foreground">
-                                Drag & drop PDF or TXT files here, or click to browse
-                            </p>
-                            <Button variant="secondary" size="sm" className="mt-2">
-                                Select Files
-                            </Button>
-                        </div>
-                    </div>
-
-                    <div className="space-y-2">
-                        <h4 className="text-sm font-medium">Active Documents</h4>
-                        <div className="bg-muted/50 rounded-md p-3 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <FileText className="h-4 w-4 text-blue-500" />
-                                <span className="text-sm">Hotel_SOP_v2.pdf</span>
-                            </div>
-                            <Button variant="ghost" size="sm" className="h-8 text-red-500 hover:text-red-600">
-                                Remove
-                            </Button>
-                        </div>
-                        <div className="bg-muted/50 rounded-md p-3 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <FileText className="h-4 w-4 text-blue-500" />
-                                <span className="text-sm">Restaurant_Menu_2024.pdf</span>
-                            </div>
-                            <Button variant="ghost" size="sm" className="h-8 text-red-500 hover:text-red-600">
-                                Remove
-                            </Button>
-                        </div>
-                    </div>
-
                     <div className="pt-4 flex justify-end">
-                        <Button onClick={handleSave} disabled={loading}>
+                        <Button onClick={handleSave} disabled={!settingsId || loading}>
                             {loading ? (
                                 <>
                                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />

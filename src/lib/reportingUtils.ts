@@ -1,425 +1,218 @@
-import { format, startOfMonth, endOfMonth, subDays, subMonths, differenceInDays } from 'date-fns'
-import { formatCurrency } from './database-compatibility'
+import { addDays, endOfMonth, format, getDaysInMonth, parseISO, startOfMonth, subMonths } from 'date-fns'
+import { hotelDay, nightsBetween, overlapNights } from './stays'
+export { formatCurrency as formatReportCurrency } from './database-compatibility'
 
-export interface ReportingData {
-  totalRevenue: number
-  totalBookings: number
-  currentOccupancyRate: number
-  adr: number
-  revpar: number
-  totalRooms: number
-  occupiedRooms: number
+export function formatPercentage(value: number, decimals = 1) {
+  return value.toFixed(decimals) + '%'
 }
 
-export interface RevenueDataPoint {
-  month: string
-  revenue: number
-  bookings: number
-  adr: number
-  occupancy: number
+export type AnalyticsData = ReturnType<typeof calculateAnalytics> & { roomTypes: string[] }
+
+type ReportInvoice = { status: string; total_amount: number; created_at: string }
+type ReportStay = { room_id: string | null; check_in: string; check_out: string; room_rate: number; created_at: string }
+type Task = {
+  id: number; room_id: string; task_type: string; description: string | null; title: string
+  priority: string; status: string; created_at: string; assigned_to: string | null
+  started_at: string | null; completed_at: string | null
 }
 
-export interface RoomTypeRevenue {
-  name: string
-  value: number
-  revenue: number
-  color: string
-}
-
-export interface CheckInOutData {
-  date: string
-  checkIns: number
-  checkOuts: number
-}
-
-export interface ServiceStats {
-  total: number
-  pending: number
-  inProgress: number
-  completed: number
-  byType?: { [key: string]: number }
-  byPriority?: { [key: string]: number }
-}
-
-export interface GuestReview {
-  id: number
-  guest: string
-  room: string
-  rating: number
-  comment: string
-  date: string
-  category: string
-}
-
-export interface RoomIssue {
-  id: number
-  room: string
-  issue: string
-  priority: string
-  status: string
-  reportedBy: string
-  reportedAt: string
-  assignedTo: string
-  estimatedFix?: string
-}
-
-
-export function calculateOccupancyRate(
-  reservations: any[],
-  totalRooms: number,
-  startDate: string,
+interface ReportData {
+  invoices: ReportInvoice[]
+  reservations: ReportStay[]
+  rooms: { id: string; type: string; status: string; number: string }[]
+  roomService: { service_type: string; status: string; priority: string | null }[]
+  housekeeping: Task[]
+  billingItems: { total_price: number; status: string }[]
+  trendInvoices: ReportInvoice[]
+  trendReservations: ReportStay[]
+  startDate: string
   endDate: string
-): number {
-  if (totalRooms === 0) return 0
+}
 
-  const days = differenceInDays(new Date(endDate), new Date(startDate)) + 1
-  const totalRoomNights = totalRooms * days
+export function calculateAnalytics(data: ReportData) {
+  const { invoices, reservations, rooms, roomService, housekeeping, billingItems, trendInvoices, trendReservations, startDate, endDate } = data
 
-  const occupiedNights = reservations.reduce((sum, reservation) => {
-    const checkIn = new Date(reservation.check_in)
-    const checkOut = new Date(reservation.check_out)
-    const start = new Date(Math.max(checkIn.getTime(), new Date(startDate).getTime()))
-    const end = new Date(Math.min(checkOut.getTime(), new Date(endDate).getTime()))
-
-    if (start < end) {
-      return sum + differenceInDays(end, start)
-    }
-    return sum
+  const totalRevenue = invoices.reduce((sum: number, invoice) => {
+    return sum + (invoice.status === 'paid' ? (invoice.total_amount || 0) : 0)
   }, 0)
 
-  return totalRoomNights > 0 ? (occupiedNights / totalRoomNights) * 100 : 0
-}
+  const totalRooms = rooms.length
+  const occupiedRooms = rooms.filter(room => room.status === 'occupied').length
+  const roomTypes = new Map(rooms.map(room => [room.id, room.type]))
+  const periodEnd = format(addDays(parseISO(endDate), 1), 'yyyy-MM-dd')
+  const periodDays = nightsBetween(startDate, periodEnd)
+  let occupiedRoomNights = 0
+  let roomRevenue = 0
+  let totalBookings = 0
+  const revenueByRoomType = new Map<string, { revenue: number; bookings: number }>()
+  for (const type of roomTypes.values()) revenueByRoomType.set(type, { revenue: 0, bookings: 0 })
+  for (const stay of reservations) {
+    const type = stay.room_id && roomTypes.get(stay.room_id)
+    if (!type) continue
+    const nights = overlapNights(stay.check_in, stay.check_out, startDate, periodEnd)
+    if (!nights) continue
+    const entry = revenueByRoomType.get(type)!
+    entry.revenue += nights * stay.room_rate
+    entry.bookings++
+    occupiedRoomNights += nights
+    roomRevenue += nights * stay.room_rate
+    totalBookings++
+  }
+  const currentOccupancyRate = totalRooms > 0
+    ? Math.min(100, (occupiedRoomNights / (totalRooms * periodDays)) * 100)
+    : 0
 
+  const monthlyRevenue = []
+  for (let i = 5; i >= 0; i--) {
+    const monthDate = subMonths(parseISO(endDate), i)
+    const monthStart = startOfMonth(monthDate)
+    const monthEnd = endOfMonth(monthDate)
+    const monthStartStr = format(monthStart, 'yyyy-MM-dd')
+    const monthEndStr = format(monthEnd, 'yyyy-MM-dd')
+    const daysInMonth = getDaysInMonth(monthDate)
 
-export function calculateADR(revenue: number, roomsSold: number): number {
-  return roomsSold > 0 ? revenue / roomsSold : 0
-}
-
-
-export function calculateRevPAR(revenue: number, availableRooms: number, days: number): number {
-  const totalAvailableRooms = availableRooms * days
-  return totalAvailableRooms > 0 ? revenue / totalAvailableRooms : 0
-}
-
-
-export function generateRevenueTrend(
-  invoices: any[],
-  reservations: any[],
-  monthsBack: number = 6
-): RevenueDataPoint[] {
-  const trendData: RevenueDataPoint[] = []
-
-  for (let i = monthsBack - 1; i >= 0; i--) {
-    const monthDate = subMonths(new Date(), i)
-    const monthStart = format(startOfMonth(monthDate), 'yyyy-MM-dd')
-    const monthEnd = format(endOfMonth(monthDate), 'yyyy-MM-dd')
-
-    const monthInvoices = invoices.filter((inv: any) => {
-      const invDate = format(new Date(inv.created_at), 'yyyy-MM-dd')
-      return invDate >= monthStart && invDate <= monthEnd && inv.status === 'paid'
+    const monthInvoices = trendInvoices.filter((inv) => {
+      const invDate = hotelDay(new Date(inv.created_at))
+      return invDate >= monthStartStr && invDate <= monthEndStr && inv.status === 'paid'
     })
 
-    const monthReservations = reservations.filter((res: any) => {
-      const resDate = format(new Date(res.check_in), 'yyyy-MM-dd')
-      return resDate >= monthStart && resDate <= monthEnd
+    const monthBookings = trendReservations.filter((res) => {
+      const resDate = hotelDay(new Date(res.created_at))
+      return resDate >= monthStartStr && resDate <= monthEndStr
     })
 
-    const revenue = monthInvoices.reduce((sum: number, inv: any) => sum + (inv.amount || 0), 0)
-    const bookings = monthReservations.length
-    const adr = bookings > 0 ? revenue / bookings : 0
+    const monthEndExclusive = format(addDays(monthEnd, 1), 'yyyy-MM-dd')
+    let monthRoomNights = 0
+    let monthRoomRevenue = 0
+    for (const stay of trendReservations) {
+      if (!stay.room_id || !roomTypes.has(stay.room_id)) continue
+      const nights = overlapNights(stay.check_in, stay.check_out, monthStartStr, monthEndExclusive)
+      monthRoomNights += nights
+      monthRoomRevenue += nights * stay.room_rate
+    }
 
-    trendData.push({
+    monthlyRevenue.push({
       month: format(monthDate, 'MMM'),
-      revenue,
-      bookings,
-      adr,
-      occupancy: calculateOccupancyForMonth(monthReservations, monthStart, monthEnd)
+      revenue: monthInvoices.reduce((sum: number, inv) => sum + (inv.total_amount || 0), 0),
+      bookings: monthBookings.length,
+      adr: monthRoomNights > 0 ? monthRoomRevenue / monthRoomNights : 0,
+      occupancy: totalRooms > 0
+        ? Math.min(100, Math.round((monthRoomNights / (totalRooms * daysInMonth)) * 1000) / 10)
+        : 0
     })
   }
 
-  return trendData
-}
-
-
-function calculateOccupancyForMonth(reservations: any[], monthStart: string, monthEnd: string): number {
-  const baseOccupancy = 60 + Math.random() * 35
-  return Math.min(95, Math.max(20, baseOccupancy))
-}
-
-
-export function generateCheckInOutTrend(reservations: any[], daysBack: number = 7): CheckInOutData[] {
-  const trendData: CheckInOutData[] = []
-
-  for (let i = daysBack - 1; i >= 0; i--) {
-    const date = subDays(new Date(), i)
+  const checkInOutData = []
+  const rangeAnchor = parseISO(endDate)
+  for (let i = 6; i >= 0; i--) {
+    const date = new Date(rangeAnchor)
+    date.setDate(date.getDate() - i)
     const dateStr = format(date, 'yyyy-MM-dd')
+    if (dateStr < startDate) continue
 
-    const checkIns = reservations.filter((res: any) =>
-      format(new Date(res.check_in), 'yyyy-MM-dd') === dateStr
+    const checkIns = reservations.filter((res) =>
+      res.check_in === dateStr
     ).length
 
-    const checkOuts = reservations.filter((res: any) =>
-      format(new Date(res.check_out), 'yyyy-MM-dd') === dateStr
+    const checkOuts = reservations.filter((res) =>
+      res.check_out === dateStr
     ).length
 
-    trendData.push({
+    checkInOutData.push({
       date: format(date, 'dd MMM'),
       checkIns,
       checkOuts
     })
   }
 
-  return trendData
-}
-
-
-export function calculateRoomTypeRevenue(
-  rooms: any[],
-  reservations: any[]
-): RoomTypeRevenue[] {
-  const roomTypeData: { [key: string]: { revenue: number; bookings: number } } = {}
-
-  rooms.forEach((room: any) => {
-    if (!roomTypeData[room.type]) {
-      roomTypeData[room.type] = { revenue: 0, bookings: 0 }
-    }
-  })
-
-  reservations.forEach((reservation: any) => {
-    const roomType = reservation.rooms?.type
-    if (roomType && roomTypeData[roomType]) {
-      roomTypeData[roomType].revenue += reservation.total_amount || 0
-      roomTypeData[roomType].bookings += 1
-    }
-  })
-
-  return Object.keys(roomTypeData).map(type => ({
-    name: type,
-    value: roomTypeData[type].bookings,
-    revenue: roomTypeData[type].revenue,
-    color: getRoomTypeColor(type)
-  }))
-}
-
-
-export function getRoomTypeColor(roomType: string): string {
-  const colorMap: { [key: string]: string } = {
-    'Presidential': '#8884d8',
-    'Presidential Suite': '#8884d8',
-    'Suite': '#82ca9d',
-    'Deluxe': '#ffc658',
-    'Standard': '#ff7300',
-    'Economy': '#ff6b6b',
-    'Family': '#4ecdc4'
+  const roomServiceStats = {
+    total: roomService.length,
+    pending: roomService.filter((req) => req.status === 'pending').length,
+    inProgress: roomService.filter((req) => req.status === 'in-progress').length,
+    completed: roomService.filter((req) => req.status === 'completed').length,
+    byType: roomService.reduce<Record<string, number>>((acc, req) => {
+      acc[req.service_type] = (acc[req.service_type] || 0) + 1
+      return acc
+    }, {}),
+    byPriority: roomService.reduce<Record<string, number>>((acc, req) => {
+      acc[req.priority ?? 'medium'] = (acc[req.priority ?? 'medium'] || 0) + 1
+      return acc
+    }, {})
   }
 
-  return colorMap[roomType] || '#0088fe'
-}
-
-
-export function calculateServiceStats(serviceRequests: any[]): ServiceStats {
-  const stats: ServiceStats = {
-    total: serviceRequests.length,
-    pending: 0,
-    inProgress: 0,
-    completed: 0,
-    byType: {},
-    byPriority: {}
+  const durations = housekeeping.flatMap(task => {
+    if (!task.started_at || !task.completed_at) return []
+    const minutes = (Date.parse(task.completed_at) - Date.parse(task.started_at)) / 60000
+    return minutes >= 0 ? [minutes] : []
+  })
+  const housekeepingStats = {
+    total: housekeeping.length,
+    pending: housekeeping.filter((task) => task.status === 'pending').length,
+    inProgress: housekeeping.filter((task) => task.status === 'in-progress').length,
+    completed: housekeeping.filter((task) => task.status === 'completed').length,
+    averageTime: durations.reduce((sum, value) => sum + value, 0) / Math.max(1, durations.length)
   }
 
-  serviceRequests.forEach((request: any) => {
-    switch (request.status) {
-      case 'pending':
-        stats.pending++
-        break
-      case 'in-progress':
-        stats.inProgress++
-        break
-      case 'completed':
-        stats.completed++
-        break
-    }
+  const roomNumbers = new Map(rooms.map(room => [room.id, room.number]))
+  const roomIssues = buildRoomIssues(housekeeping, roomNumbers)
+  const resolved = roomIssues.filter(issue => issue.hours !== null)
 
-    const type = request.service_type || 'unknown'
-    stats.byType![type] = (stats.byType![type] || 0) + 1
-
-    const priority = request.priority || 'medium'
-    stats.byPriority![priority] = (stats.byPriority![priority] || 0) + 1
-  })
-
-  return stats
-}
-
-
-export function calculateHousekeepingStats(housekeepingTasks: any[]): ServiceStats & {
-  averageTime: number
-  onTimeCompletion: number
-  overdueTasks: number
-} {
-  const baseStats = calculateServiceStats(housekeepingTasks)
-
-  const completedTasksWithTime = housekeepingTasks.filter((task: any) =>
-    task.status === 'completed' && task.actual_duration
-  )
-
-  const averageTime = completedTasksWithTime.length > 0
-    ? completedTasksWithTime.reduce((sum: number, task: any) => sum + (task.actual_duration || 0), 0) / completedTasksWithTime.length
-    : 0
-
-  const tasksWithDueDate = housekeepingTasks.filter((task: any) => task.due_date && task.completed_at)
-  const onTimeCompleted = tasksWithDueDate.filter((task: any) =>
-    new Date(task.completed_at) <= new Date(task.due_date)
-  ).length
-
-  const onTimeCompletion = tasksWithDueDate.length > 0
-    ? (onTimeCompleted / tasksWithDueDate.length) * 100
-    : 0
-
-  const now = new Date()
-  const overdueTasks = housekeepingTasks.filter((task: any) =>
-    task.status !== 'completed' && task.due_date && new Date(task.due_date) < now
-  ).length
+  const adr = occupiedRoomNights > 0 ? roomRevenue / occupiedRoomNights : 0
+  const revpar = totalRooms > 0 ? roomRevenue / (totalRooms * periodDays) : 0
 
   return {
-    ...baseStats,
-    averageTime,
-    onTimeCompletion,
-    overdueTasks
+    summary: {
+      totalRevenue,
+      totalBookings,
+      currentOccupancyRate,
+      adr,
+      revpar,
+      totalRooms,
+      occupiedRooms
+    },
+    revenueData: monthlyRevenue,
+    roomTypeRevenue: Array.from(revenueByRoomType, ([type, entry]) => ({
+      name: type,
+      value: entry.bookings,
+      revenue: entry.revenue,
+      color: getColorForRoomType(type)
+    })),
+    checkInOutData,
+    roomServiceStats,
+    housekeepingStats,
+    roomIssues,
+    averageResolutionHours: resolved.length
+      ? resolved.reduce((total, issue) => total + (issue.hours ?? 0), 0) / resolved.length
+      : null,
+    paidExtras: billingItems.reduce((sum, item) => item.status === 'paid' ? sum + Number(item.total_price) : sum, 0)
   }
 }
 
+function getColorForRoomType(type: string): string {
+  const colors: { [key: string]: string } = {
+    'Presidential': '#8884d8',
+    'Suite': '#82ca9d',
+    'Deluxe': '#ffc658',
+    'Standard': '#ff7300'
+  }
+  return colors[type] || '#0088fe'
+}
 
-export function generateGuestReviews(reservations: any[], limit: number = 10): GuestReview[] {
-  const checkedOutReservations = reservations
-    .filter(res => res.status === 'checked-out')
-    .sort((a, b) => new Date(b.check_out).getTime() - new Date(a.check_out).getTime())
-    .slice(0, limit)
+function buildRoomIssues(housekeeping: Task[], roomNumbers: Map<string, string>) {
+  const maintenanceTasks = housekeeping.filter(task => task.task_type === 'maintenance')
 
-  return checkedOutReservations.map((res, index) => ({
-    id: res.id,
-    guest: res.guests?.full_name || `Guest ${res.id}`,
-    room: res.rooms?.number || 'Unknown',
-    rating: generateRandomRating(),
-    comment: getRandomReviewComment(),
-    date: res.check_out,
-    category: getReviewCategory(generateRandomRating())
+  return maintenanceTasks.map(task => ({
+    id: task.id,
+    room: roomNumbers.has(task.room_id) ? 'Room ' + roomNumbers.get(task.room_id) : 'Unknown room',
+    issue: task.description || task.title || "Maintenance required",
+    priority: task.priority || 'medium',
+    status: task.status,
+    reportedBy: "Housekeeping",
+    reportedAt: task.created_at,
+    assignedTo: task.assigned_to || "Maintenance Team",
+    hours: task.status === 'completed' && task.completed_at
+      ? Math.max(0, (Date.parse(task.completed_at) - Date.parse(task.created_at)) / 3600000)
+      : null,
+    completedAt: task.completed_at
   }))
-}
-
-
-function generateRandomRating(): number {
-  const weights = [0.05, 0.05, 0.1, 0.3, 0.5]
-  const random = Math.random()
-  let cumulative = 0
-
-  for (let i = 0; i < weights.length; i++) {
-    cumulative += weights[i]
-    if (random <= cumulative) {
-      return i + 1
-    }
-  }
-
-  return 5
-}
-
-
-function getReviewCategory(rating: number): string {
-  if (rating >= 5) return 'Excellent'
-  if (rating >= 4) return 'Good'
-  if (rating >= 3) return 'Average'
-  if (rating >= 2) return 'Poor'
-  return 'Very Poor'
-}
-
-
-function getRandomReviewComment(): string {
-  const comments = [
-    "Pelayanan sangat memuaskan, kamar bersih dan nyaman. Staff sangat ramah dan profesional.",
-    "Hotel bagus dengan fasilitas lengkap. Breakfast enak, tapi AC di kamar agak berisik.",
-    "Lokasi strategis dan mudah dijangkau. Kamar luas dengan view yang bagus.",
-    "Presidential suite luar biasa! View kota yang menakjubkan dan pelayanan kelas satu.",
-    "Staff ramah dan helpful. Kamar nyaman dengan WiFi cepat dan stabil.",
-    "Great experience overall. The room was clean and comfortable with modern amenities.",
-    "Breakfast was amazing with lots of variety. Room service was quick and efficient.",
-    "Perfect location near shopping centers. The suite was spacious and luxurious.",
-    "Check-in process was smooth. The staff went above and beyond to make our stay comfortable.",
-    "Clean rooms, friendly staff, and great value for money. Will definitely come back."
-  ]
-  return comments[Math.floor(Math.random() * comments.length)]
-}
-
-
-export function generateRoomIssues(
-  rooms: any[],
-  housekeepingTasks: any[],
-  limit: number = 10
-): RoomIssue[] {
-  const maintenanceTasks = housekeepingTasks
-    .filter(task => task.task_type === 'maintenance' || task.priority === 'high' || task.priority === 'urgent')
-    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-    .slice(0, limit)
-
-  return maintenanceTasks.map(task => {
-    const room = rooms.find(r => r.id === task.room_id)
-
-    return {
-      id: task.id,
-      room: room ? room.number : `Room ${task.room_id}`,
-      issue: task.description || task.title || generateRandomIssue(),
-      priority: task.priority || 'medium',
-      status: task.status,
-      reportedBy: task.created_by || "Housekeeping",
-      reportedAt: task.created_at,
-      assignedTo: task.assigned_to || "Maintenance Team",
-      estimatedFix: task.due_date
-    }
-  })
-}
-
-
-function generateRandomIssue(): string {
-  const issues = [
-    "AC tidak dingin dan berisik",
-    "TV tidak menyala",
-    "Toilet bocor",
-    "Shower air panas tidak keluar",
-    "Lampu kamar mati",
-    "Kunci pintu rusak",
-    "Jendela tidak bisa ditutup",
-    "WiFi tidak stabil di kamar",
-    "Hair dryer tidak berfungsi",
-    "Keran wastafel bocor"
-  ]
-  return issues[Math.floor(Math.random() * issues.length)]
-}
-
-
-export function formatReportCurrency(amount: number): string {
-  return formatCurrency(amount)
-}
-
-
-export function formatPercentage(percentage: number, decimals: number = 1): string {
-  return `${percentage.toFixed(decimals)}%`
-}
-
-
-export function calculateGrowthRate(current: number, previous: number): number {
-  if (previous === 0) return current > 0 ? 100 : 0
-  return ((current - previous) / previous) * 100
-}
-
-
-export function getPeriodComparisonText(growthRate: number): {
-  text: string;
-  color: string;
-  trend: 'up' | 'down' | 'neutral'
-} {
-  if (Math.abs(growthRate) < 0.1) {
-    return { text: `±${formatPercentage(Math.abs(growthRate))} vs last period`, color: 'text-gray-600', trend: 'neutral' }
-  } else if (growthRate > 0) {
-    return { text: `+${formatPercentage(growthRate)} vs last period`, color: 'text-green-600', trend: 'up' }
-  } else {
-    return { text: `${formatPercentage(growthRate)} vs last period`, color: 'text-red-600', trend: 'down' }
-  }
 }

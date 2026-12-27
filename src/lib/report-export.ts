@@ -1,3 +1,4 @@
+import type { AnalyticsData } from './reportingUtils'
 
 
 interface DateRange {
@@ -32,7 +33,7 @@ const triggerDownload = (content: string, filename: string, mime: string) => {
     URL.revokeObjectURL(url)
 }
 
-export function exportReportToCSV(data: any, range: DateRange) {
+export function exportReportToCSV(data: AnalyticsData, range: DateRange) {
     const lines: string[] = []
 
     lines.push('Laporan Analitik StayManager')
@@ -54,8 +55,8 @@ export function exportReportToCSV(data: any, range: DateRange) {
     if (Array.isArray(data.revenueData) && data.revenueData.length > 0) {
         lines.push('=== TREN REVENUE & BOOKING ===')
         lines.push(csvRow(['Periode', 'Bookings', 'Revenue (Rp)']))
-        data.revenueData.forEach((d: any) =>
-            lines.push(csvRow([d.month || d.date || d.label || '', d.bookings ?? 0, d.revenue ?? 0]))
+        data.revenueData.forEach((d) =>
+            lines.push(csvRow([d.month, d.bookings ?? 0, d.revenue ?? 0]))
         )
         lines.push('')
     }
@@ -63,8 +64,8 @@ export function exportReportToCSV(data: any, range: DateRange) {
     if (Array.isArray(data.roomTypeRevenue) && data.roomTypeRevenue.length > 0) {
         lines.push('=== REVENUE PER TIPE KAMAR ===')
         lines.push(csvRow(['Tipe', 'Revenue (Rp)']))
-        data.roomTypeRevenue.forEach((d: any) =>
-            lines.push(csvRow([d.type || d.name || '', d.revenue ?? d.value ?? 0]))
+        data.roomTypeRevenue.forEach((d) =>
+            lines.push(csvRow([d.name, d.revenue]))
         )
         lines.push('')
     }
@@ -91,7 +92,7 @@ export function exportReportToCSV(data: any, range: DateRange) {
     triggerDownload(lines.join('\n'), filename, 'text/csv')
 }
 
-export function exportReportToPDF(data: any, range: DateRange) {
+export function exportReportToPDF(data: AnalyticsData, range: DateRange) {
     const win = window.open('', '_blank', 'width=900,height=1200')
     if (!win) {
         throw new Error('Browser memblokir pop-up. Mohon izinkan pop-up untuk situs ini lalu coba lagi.')
@@ -103,8 +104,8 @@ export function exportReportToPDF(data: any, range: DateRange) {
     const revenueRows = Array.isArray(data.revenueData)
         ? data.revenueData
             .map(
-                (d: any) =>
-                    `<tr><td>${d.month || d.date || d.label || ''}</td><td class="num">${d.bookings ?? 0}</td><td class="num">${fmtRupiah(d.revenue || 0)}</td></tr>`
+                (d) =>
+                    `<tr><td>${d.month}</td><td class="num">${d.bookings ?? 0}</td><td class="num">${fmtRupiah(d.revenue || 0)}</td></tr>`
             )
             .join('')
         : ''
@@ -112,8 +113,8 @@ export function exportReportToPDF(data: any, range: DateRange) {
     const roomTypeRows = Array.isArray(data.roomTypeRevenue)
         ? data.roomTypeRevenue
             .map(
-                (d: any) =>
-                    `<tr><td>${d.type || d.name || ''}</td><td class="num">${fmtRupiah(d.revenue ?? d.value ?? 0)}</td></tr>`
+                (d) =>
+                    `<tr><td>${d.name}</td><td class="num">${fmtRupiah(d.revenue)}</td></tr>`
             )
             .join('')
         : ''

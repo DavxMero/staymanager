@@ -2,7 +2,7 @@ import { createClient as createServerSupabase } from '@/lib/supabase/server';
 import { createClient } from '@supabase/supabase-js';
 
 
-const serviceClient = createClient(
+export const serviceClient = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
     { auth: { autoRefreshToken: false, persistSession: false } },
@@ -25,7 +25,7 @@ export async function getServerUserContext(request?: Request): Promise<ServerUse
         const { data, error } = await serviceClient.auth.getUser(authHeader.slice(7).trim());
         if (!error && data.user) {
             userId = data.user.id;
-            email = data.user.email ?? null;
+            email = data.user.email_confirmed_at ? data.user.email ?? null : null;
         }
     }
 
@@ -35,7 +35,7 @@ export async function getServerUserContext(request?: Request): Promise<ServerUse
             const { data: { user } } = await ssr.auth.getUser();
             if (user) {
                 userId = user.id;
-                email = user.email ?? null;
+                email = user.email_confirmed_at ? user.email ?? null : null;
             }
         } catch {
         }

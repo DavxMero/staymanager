@@ -34,23 +34,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
                 .select('brand_name, brand_logo_url')
                 .single()
 
-            if (error) {
-                if (error.code === 'PGRST116') {
-                    const { data: newData, error: insertError } = await supabase
-                        .from('hotel_settings')
-                        .insert({ brand_name: 'StayManager' })
-                        .select('brand_name, brand_logo_url')
-                        .single()
-
-                    if (!insertError && newData) {
-                        setBranding({
-                            brandName: newData.brand_name || 'StayManager',
-                            brandLogoUrl: newData.brand_logo_url || null,
-                        })
-                    }
-                }
-                return
-            }
+            if (error) return
 
             if (data) {
                 setBranding({
@@ -83,7 +67,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
             const { error } = await supabase
                 .from('hotel_settings')
                 .update(updateData)
-                .not('id', 'is', null)
+                .not('id', 'is', null).select('id').single()
 
             if (error) throw error
 

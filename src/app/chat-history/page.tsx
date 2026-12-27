@@ -1,15 +1,17 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useMemo, useCallback, useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { motion } from 'framer-motion';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
+import type { LegacyInput } from '@/lib/use-legacy-chat';
+
 interface ChatMessage {
     id: string;
     user_id: string;
-    messages: any[];
+    messages: LegacyInput[];
     created_at: string;
     updated_at: string;
 }
@@ -19,16 +21,12 @@ export default function ChatHistoryPage() {
     const [loading, setLoading] = useState(true);
     const [selectedChat, setSelectedChat] = useState<ChatMessage | null>(null);
     const router = useRouter();
-    const supabase = createClient();
+    const supabase = useMemo(() => createClient(), []);
 
-    useEffect(() => {
-        fetchChatHistory();
-    }, []);
-
-    const fetchChatHistory = async () => {
+    const fetchChatHistory = useCallback(async () => {
         try {
             const { data, error } = await supabase
-                .from('chats')
+                .from('Chat')
                 .select('*')
                 .order('updated_at', { ascending: false });
 
@@ -39,14 +37,18 @@ export default function ChatHistoryPage() {
         } finally {
             setLoading(false);
         }
-    };
+    }, [supabase]);
+
+    useEffect(() => {
+        fetchChatHistory();
+    }, [fetchChatHistory]);
 
     const deleteChat = async (id: string) => {
         if (!confirm('Are you sure you want to delete this chat?')) return;
 
         try {
             const { error } = await supabase
-                .from('chats')
+                .from('Chat')
                 .delete()
                 .eq('id', id);
 
@@ -139,7 +141,8 @@ export default function ChatHistoryPage() {
                                                     e.stopPropagation();
                                                     deleteChat(chat.id);
                                                 }}
-                                                className="text-red-500 hover:text-red-700 p-1"
+                                                aria-label="Delete conversation"
+                                                className="flex size-9 shrink-0 items-center justify-center rounded-md bg-destructive text-white hover:bg-red-800 focus-visible:ring-2 focus-visible:ring-red-600"
                                                 title="Delete chat"
                                             >
                                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -172,7 +175,7 @@ export default function ChatHistoryPage() {
                                 </div>
 
                                 <div className="space-y-4 max-h-[calc(100vh-300px)] overflow-y-auto">
-                                    {selectedChat.messages?.map((message: any, idx: number) => (
+                                    {selectedChat.messages?.map((message, idx) => (
                                         <motion.div
                                             key={idx}
                                             initial={{ opacity: 0, y: 10 }}

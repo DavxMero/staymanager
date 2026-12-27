@@ -1,23 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-
-if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('Missing Supabase credentials for inventory API:', { 
-    url: !!supabaseUrl, 
-    serviceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  })
-}
-
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
 
 export async function GET(request: NextRequest) {
   try {

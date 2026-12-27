@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { motion } from "framer-motion"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -28,7 +28,6 @@ import {
   Building,
   RefreshCw,
 
-
   DollarSign,
   Phone,
   CreditCard,
@@ -43,17 +42,23 @@ import {
   Loader2,
 
 } from "lucide-react"
-import { ChevronLeft, ChevronRight, Info } from "lucide-react"
-import { Room } from "@/types"
+import { ChevronLeft, ChevronRight } from "lucide-react"
+import { Room, Reservation, Invoice } from "@/types"
 import { supabase } from "@/lib/supabaseClient"
 import { transformRoomsQuery, formatCurrency as formatCurrencyCompat } from "@/lib/database-compatibility"
 import { format, addDays, subDays, eachDayOfInterval, isSameDay, parseISO, differenceInDays } from "date-fns"
 import { id as localeId } from "date-fns/locale"
 import { cn, toLocalDateString } from "@/lib/utils"
-import { PhoneInput } from "@/components/ui/phone-input"
-import { adminFetchCalendarReservations, adminFetchGuestHistory, adminFetchActiveReservations, adminFetchCheckoutData, adminFetchCheckinReservations, adminFetchCancelledReservations, adminFetchHousekeepingStaff } from "./actions"
+import { adminFetchCalendarReservations, adminFetchGuestHistory, adminFetchActiveReservations, adminFetchCheckoutData, adminFetchCheckinReservations, adminFetchCancelledReservations, adminFetchHousekeepingStaff, completeCheckoutCleaning } from "./actions"
 import { BookingActions } from "@/components/booking/BookingActions"
+import { getBalance, settleStay } from './settlement'
+import { checkinDue, checkoutAmounts, hotelDay, SECURITY_DEPOSIT } from '@/lib/stays'
 import { toast } from 'sonner'
+import { useBranding } from '@/lib/hooks/useBranding'
+
+function receiptText(value: unknown) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
 
 const statusVariants: Record<string, string> = {
   available: "bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300",
@@ -61,7 +66,7 @@ const statusVariants: Record<string, string> = {
   reserved: "bg-purple-100 text-purple-800 dark:bg-purple-900/20 dark:text-purple-300",
   cleaning: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300",
   maintenance: "bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-300",
-  'out-of-order': "bg-red-200 text-red-900 dark:bg-red-900/30 dark:text-red-200 border border-red-300 dark:border-red-700",
+  'out_of_order': "bg-red-200 text-red-900 dark:bg-red-900/30 dark:text-red-200 border border-red-300 dark:border-red-700",
 }
 
 interface CheckoutDialogProps {
@@ -71,9 +76,38 @@ interface CheckoutDialogProps {
   onCheckoutComplete: () => void
 }
 
+type GuestHistory = Awaited<ReturnType<typeof adminFetchGuestHistory>>
+type CalendarStay = Awaited<ReturnType<typeof adminFetchCalendarReservations>>[number]
+type Receipt = Invoice & {
+  guest_name: string
+  room_number: string
+  room_type: string
+  payment_method: string
+  cash_received: number | null
+  change_amount: number
+  deposit_amount: number
+}
+type CheckoutReceipt = Receipt & {
+  unpaid_bills: UnpaidBill[]
+  deposit_refund: boolean
+  refund_amount: number
+  applied_amount: number
+  forfeit_amount: number
+}
+type ArrivalReceipt = Receipt & {
+  nights: number
+  checkout_date: string
+  room_rate: number
+  room_total: number
+  breakfast_included: boolean
+  breakfast_quantity: number
+  breakfast_total: number
+}
+
 interface UnpaidBill {
   id: number
-  description: string
+  item_name: string
+  description: string | null
   category: string
   quantity: number
   unit_price: number
@@ -83,7 +117,8 @@ interface UnpaidBill {
 }
 
 function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: CheckoutDialogProps) {
-  const [reservation, setReservation] = useState<any>(null)
+  const { branding } = useBranding()
+  const [reservation, setReservation] = useState<Reservation | null>(null)
   const [unpaidBills, setUnpaidBills] = useState<UnpaidBill[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
@@ -93,115 +128,47 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
 
   const [paymentMethod, setPaymentMethod] = useState<string>('')
   const [paymentAmount, setPaymentAmount] = useState<number>(0)
-  const [paymentLoading, setPaymentLoading] = useState(false)
 
   const [cashReceived, setCashReceived] = useState<number>(0)
-  const [changeAmount, setChangeAmount] = useState<number>(0)
+  const { due, refund, change } = checkoutAmounts(paymentAmount, depositAmount, depositRefund, cashReceived)
 
   const [checkoutSuccess, setCheckoutSuccess] = useState(false)
-  const [checkoutInvoice, setCheckoutInvoice] = useState<any>(null)
+  const [checkoutInvoice, setCheckoutInvoice] = useState<CheckoutReceipt | null>(null)
 
-  const DEPOSIT_AMOUNT = 100000
+  const [roomBalance, setRoomBalance] = useState(0)
 
-  useEffect(() => {
-    if (open && room) {
-      fetchCheckoutData()
-    }
-  }, [open, room]) 
-
-  useEffect(() => {
-    if (paymentMethod === 'cash' && cashReceived > 0) {
-      const change = Math.max(0, cashReceived - paymentAmount)
-      setChangeAmount(change)
-    } else {
-      setChangeAmount(0)
-    }
-  }, [cashReceived, paymentAmount, paymentMethod])
-
-  const fetchCheckoutData = async () => {
+  const fetchCheckoutData = useCallback(async () => {
     if (!room) return
 
     setLoading(true)
     setError("")
 
     try {
-      const { reservation: reservationData, unpaidBills: bills } = await adminFetchCheckoutData(String(room.id))
-
+      setReservation(null)
+      setCashReceived(0)
+      setDepositRefund(true)
+      setPaymentMethod('')
+      const { reservation: reservationData, unpaidBills: bills, balance } = await adminFetchCheckoutData(String(room.id))
       setReservation(reservationData)
-      setDepositAmount(DEPOSIT_AMOUNT)
-
+      setDepositAmount(balance.held)
       setUnpaidBills(bills)
-
-      const totalUnpaid = bills.reduce((sum, bill) => sum + bill.total_price, 0)
-      setPaymentAmount(totalUnpaid)
-
-      console.log('Checkout data loaded:', {
-        reservation: reservationData,
-        unpaidBills: bills,
-        totalUnpaid
-      })
-
+      setRoomBalance(balance.outstanding)
+      setPaymentAmount(balance.extras + balance.outstanding)
     } catch (err) {
       console.error('Error fetching checkout data:', err)
       setError((err as Error).message)
     } finally {
       setLoading(false)
     }
-  }
+  }, [room])
 
-  const createCheckoutInvoice = async (paymentData: any) => {
-    try {
-      const invoiceNumber = `INV-OUT-${Date.now()}`
-      const refundAmount = depositRefund ? depositAmount : 0
-      const depositForfeit = depositRefund ? 0 : depositAmount
-
-      const invoiceData = {
-        invoice_number: invoiceNumber,
-        reservation_id: reservation.id,
-        guest_id: null,
-        subtotal: paymentAmount,
-        tax_amount: 0,
-        service_charge: 0,
-        discount_amount: refundAmount,
-        total_amount: Math.max(0, paymentAmount - refundAmount + depositForfeit),
-        status: 'paid',
-        payment_method: paymentData.method || 'no_payment',
-        payment_reference: paymentData.transaction_id || null,
-        issue_date: toLocalDateString(new Date()),
-        due_date: toLocalDateString(new Date()),
-        paid_at: new Date().toISOString(),
-        notes: `Checkout - Room ${room?.number} | Deposit ${depositRefund ? 'Refunded' : 'Forfeited'}`,
-        created_by: null
-      }
-
-      const { data: invoice, error } = await supabase
-        .from('invoices')
-        .insert(invoiceData)
-        .select()
-        .single()
-
-      if (error) throw error
-
-      return {
-        ...invoice,
-        guest_name: reservation.guest_name,
-        room_number: room?.number,
-        room_type: room?.type,
-        unpaid_bills: unpaidBills,
-        deposit_amount: depositAmount,
-        deposit_refund: depositRefund,
-        refund_amount: refundAmount,
-        forfeit_amount: depositForfeit,
-        cash_received: paymentData.method === 'cash' ? cashReceived : null,
-        change_amount: paymentData.method === 'cash' ? changeAmount : null
-      }
-    } catch (error) {
-      console.error('Error creating checkout invoice:', error)
-      throw error
+  useEffect(() => {
+    if (open && room) {
+      fetchCheckoutData()
     }
-  }
+  }, [open, room, fetchCheckoutData])
 
-  const printCheckoutInvoice = (invoiceData: any) => {
+  const printCheckoutInvoice = (invoiceData: CheckoutReceipt) => {
     const printWindow = window.open('', '_blank')
     if (!printWindow) return
 
@@ -209,7 +176,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Checkout Invoice ${invoiceData.invoice_number}</title>
+        <title>Checkout Invoice ${receiptText(invoiceData.invoice_number)}</title>
         <style>
           body { font-family: Arial, sans-serif; margin: 20px; }
           .header { text-align: center; border-bottom: 2px solid #333; padding-bottom: 20px; }
@@ -230,25 +197,25 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
       </head>
       <body>
         <div class="header">
-          <h1>🏨 StayManager Hotel</h1>
+          <h1>🏨 ${receiptText(branding.brandName)}</h1>
           <p>Checkout Invoice</p>
         </div>
-        
+
         <div class="checkout-info">
           <strong>🚪 Checkout Information:</strong><br>
-          Invoice #: ${invoiceData.invoice_number}<br>
+          Invoice #: ${receiptText(invoiceData.invoice_number)}<br>
           Date: ${new Date().toLocaleDateString()}<br>
           Time: ${new Date().toLocaleTimeString()}<br>
-          Room: ${invoiceData.room_number} (${invoiceData.room_type})
+          Room: ${receiptText(invoiceData.room_number)} (${receiptText(invoiceData.room_type)})
         </div>
-        
+
         <div class="guest-info">
           <strong>👤 Guest Information:</strong><br>
-          Name: ${invoiceData.guest_name}<br>
+          Name: ${receiptText(invoiceData.guest_name)}<br>
           Check-out: ${new Date().toLocaleDateString()}<br>
           Status: <span style="color: blue;">CHECKED OUT</span>
         </div>
-        
+
         ${invoiceData.unpaid_bills.length > 0 ? `
         <h3>📋 Additional Charges</h3>
         <table class="line-items">
@@ -264,7 +231,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
           <tbody>
             ${invoiceData.unpaid_bills.map((bill: UnpaidBill) => `
             <tr>
-              <td>${bill.description}</td>
+              <td>${receiptText(bill.description || bill.item_name)}</td>
               <td>${new Date(bill.service_date).toLocaleDateString()}</td>
               <td>${bill.quantity}</td>
               <td>${formatCurrencyCompat(bill.unit_price)}</td>
@@ -274,13 +241,13 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
           </tbody>
         </table>
         ` : '<div class="thank-you"><h3>✨ No Additional Charges</h3><p>Thank you for keeping your stay simple and clean!</p></div>'}
-        
+
         ${invoiceData.deposit_refund ? `
         <div class="deposit-section">
           <strong>✅ Security Deposit Refund:</strong><br>
           Original Deposit: ${formatCurrencyCompat(invoiceData.deposit_amount)}<br>
           Room Condition: <strong>Good - Refund Approved</strong><br>
-          Refund Amount: <strong>${formatCurrencyCompat(invoiceData.refund_amount)}</strong>
+          Applied to charges: ${formatCurrencyCompat(invoiceData.applied_amount)}<br>Refund Amount: <strong>${formatCurrencyCompat(invoiceData.refund_amount)}</strong>
         </div>
         ` : `
         <div class="forfeit-section">
@@ -290,34 +257,35 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
           Forfeited Amount: <strong>${formatCurrencyCompat(invoiceData.forfeit_amount)}</strong>
         </div>
         `}
-        
+
         <div class="total-section">
-          ${invoiceData.unpaid_bills.length > 0 ? `<div class="total-line">Additional Charges: ${formatCurrencyCompat(invoiceData.subtotal)}</div>` : ''}
-          ${invoiceData.deposit_refund ? `<div class="total-line" style="color: green;">Deposit Refund: -${formatCurrencyCompat(invoiceData.refund_amount)}</div>` : `<div class="total-line" style="color: red;">Deposit Forfeited: +${formatCurrencyCompat(invoiceData.forfeit_amount)}</div>`}
+          <div class="total-line">Outstanding charges: ${formatCurrencyCompat(invoiceData.subtotal - invoiceData.forfeit_amount)}</div>
+          <div class="total-line">Deposit applied: -${formatCurrencyCompat(invoiceData.applied_amount)}</div>
+          <div class="total-line">Deposit refunded: -${formatCurrencyCompat(invoiceData.refund_amount)}</div>
           <div class="total-line grand-total">Final Amount: ${formatCurrencyCompat(Math.abs(invoiceData.total_amount))}</div>
           ${invoiceData.total_amount < 0 ? '<p style="color: green; font-weight: bold;">Amount to be refunded to guest</p>' : ''}
           ${invoiceData.total_amount > 0 ? '<p style="color: red; font-weight: bold;">Amount collected from guest</p>' : ''}
         </div>
-        
+
         ${invoiceData.cash_received ? `
         <div class="payment-info">
           <strong>💳 Payment Information:</strong><br>
           Method: ${invoiceData.payment_method.toUpperCase()}<br>
           Amount Paid: ${formatCurrencyCompat(invoiceData.cash_received)}<br>
           Change: ${formatCurrencyCompat(invoiceData.change_amount)}<br>
-          Transaction ID: ${invoiceData.payment_reference}
+          Transaction ID: ${receiptText(invoiceData.payment_reference)}
         </div>
         ` : ''}
-        
+
         <div class="thank-you">
           <h2>🙏 Thank You for Staying with Us!</h2>
           <p>We hope you enjoyed your stay and look forward to welcoming you back soon.</p>
           <p><strong>Safe travels! ✈️</strong></p>
         </div>
-        
+
         <div class="footer">
           <p>Checked out on ${new Date().toLocaleString()}</p>
-          <p>StayManager Hotel Management System</p>
+          <p>${receiptText(branding.brandName)}</p>
         </div>
       </body>
       </html>
@@ -332,106 +300,24 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
     }, 500)
   }
 
-  const processCheckoutPayment = async (method: string, amount: number) => {
-    setPaymentLoading(true)
-    try {
-      if (method === 'cash' && cashReceived < amount) {
-        throw new Error(`Insufficient cash. Received: ${formatCurrencyCompat(cashReceived)}, Required: ${formatCurrencyCompat(amount)}`)
-      }
-
-      console.log(`Processing checkout payment: ${formatCurrencyCompat(amount)} via ${method}`)
-
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      return {
-        success: true,
-        transaction_id: `PAY-OUT-${Date.now()}`,
-        amount: amount,
-        method: method,
-        timestamp: new Date().toISOString(),
-        cash_received: method === 'cash' ? cashReceived : null,
-        change_amount: method === 'cash' ? changeAmount : null
-      }
-    } catch (error) {
-      console.error('Checkout payment failed:', error)
-      throw new Error(error instanceof Error ? error.message : 'Payment processing failed')
-    } finally {
-      setPaymentLoading(false)
-    }
-  }
-
   const handleCheckout = async () => {
-    if (!reservation || !room) return
-
+    if (!reservation || !room || loading) return
+    if (due > 0 && (!paymentMethod || (paymentMethod === 'cash' && cashReceived < due))) return
     setLoading(true)
     setError("")
-
     try {
-      let paymentResult = null
-
-      
-      if (reservation.status === 'overdue') {
-        const hasLateFee = unpaidBills.some(b => b.category === 'late_fee');
-        if (!hasLateFee) {
-          const daysLate = Math.max(1, differenceInDays(new Date(), new Date(reservation.check_out)))
-          await supabase.from('billing_items').insert({
-            reservation_id: reservation.id,
-            room_id: room.id,
-            guest_id: reservation.guest_id,
-            item_name: 'Late Check-out Fee',
-            description: `Keterlambatan checkout ${daysLate} hari`,
-            category: 'late_fee',
-            quantity: daysLate,
-            unit_price: reservation.room_rate,
-            total_price: daysLate * reservation.room_rate,
-            service_date: new Date().toISOString(),
-            status: 'pending',
-            added_by: null
-          })
-          await fetchCheckoutData()
-          return 
-        }
-      }
-
-      const finalAmount = paymentAmount - (depositRefund ? depositAmount : 0)
-      if (unpaidBills.length > 0 && finalAmount > 0) {
-        if (!paymentMethod) {
-          setError('Please select a payment method for unpaid bills')
-          setLoading(false)
-          return
-        }
-        paymentResult = await processCheckoutPayment(paymentMethod, finalAmount)
-      }
-
-      if (unpaidBills.length > 0) {
-        const { error: billingError } = await supabase
-          .from('billing_items')
-          .update({ status: 'paid' })
-          .in('id', unpaidBills.map(bill => bill.id))
-
-        if (billingError) throw billingError
-      }
-
-      const { error: reservationError } = await supabase
-        .from('reservations')
-        .update({
-          status: 'checked-out',
-          actual_check_out: new Date().toISOString()
-        })
-        .eq('id', reservation.id)
-
-      if (reservationError) throw reservationError
-
-      const { error: roomError } = await supabase
-        .from('rooms')
-        .update({ status: 'cleaning' })
-        .eq('id', room.id)
-
-      if (roomError) throw roomError
-
-      const invoice = await createCheckoutInvoice(paymentResult || { method: 'no_payment', transaction_id: null })
-      setCheckoutInvoice(invoice)
-
+      const result = await settleStay({
+        action: 'checkout', reservation: reservation.id, room: String(room.id),
+        method: paymentMethod, amount: due, refund: depositRefund
+      })
+      if (result.error) throw new Error(result.error)
+      const { invoice, stay, bills, received, refund, forfeited, used } = result.data
+      setCheckoutInvoice({
+        ...invoice, guest_name: stay.guest_name, room_number: room.number, room_type: room.type,
+        unpaid_bills: bills, deposit_amount: depositAmount, deposit_refund: depositRefund,
+        refund_amount: refund, applied_amount: used, forfeit_amount: forfeited, total_amount: received - refund,
+        cash_received: paymentMethod === 'cash' && due > 0 ? cashReceived : null, change_amount: change
+      })
       setCheckoutSuccess(true)
       toast.success('Check-out completed successfully')
 
@@ -481,7 +367,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
           </DialogHeader>
 
           <div className="space-y-6 py-4">
-            
+
             <Card className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-700">
               <CardContent className="pt-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
@@ -511,7 +397,8 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                         <span className="font-medium">Deposit Status:</span>
                         <span className={`font-semibold ${checkoutInvoice.deposit_refund ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
                           }`}>
-                          {checkoutInvoice.deposit_refund ? 'Refunded' : 'Forfeited'}
+                          {checkoutInvoice.deposit_amount === 0 ? 'None held' : !checkoutInvoice.deposit_refund ? 'Forfeited'
+                            : checkoutInvoice.refund_amount > 0 ? 'Refunded ' + formatCurrencyCompat(checkoutInvoice.refund_amount) : 'Applied to charges'}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -527,7 +414,6 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
               </CardContent>
             </Card>
 
-            
             <div className="flex gap-3 justify-center">
               <Button
                 onClick={() => printCheckoutInvoice(checkoutInvoice)}
@@ -552,7 +438,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
             <div className="text-center text-sm text-slate-600 dark:text-gray-300">
               <p>🧹 Room status updated to &quot;Cleaning&quot;</p>
               <p>📋 Checkout invoice saved to billing records</p>
-              <p>{checkoutInvoice.deposit_refund ? '💰 Please process deposit refund' : '⚠️ Security deposit has been forfeited'}</p>
+              <p>{checkoutInvoice.refund_amount > 0 ? 'Refund ' + formatCurrencyCompat(checkoutInvoice.refund_amount) : 'Settlement recorded'}</p>
             </div>
           </div>
         </DialogContent>
@@ -576,20 +462,19 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
         <div className="overflow-y-auto max-h-[70vh] pr-2">
           <div className="space-y-6 py-4">
 
-            {reservation?.status !== 'checked-out' ? (
+            {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
+            {reservation && (
               <>
-
-            {reservation?.status === 'overdue' && (
+            {reservation.check_out < hotelDay() && (
               <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/25 border border-red-300 dark:border-red-700 rounded-lg text-red-700 dark:text-red-300 text-sm mb-4">
                 <AlertTriangle className="h-4 w-4 flex-shrink-0" />
                 <span>
                   This guest has passed the check-out date ({format(new Date(reservation.check_out), 'dd MMM yyyy')}).
-                  A late fee will be calculated and added to the billing.
+                  Check any additional charges before completing checkout.
                 </span>
               </div>
             )}
 
-            
             <Card className="bg-slate-200 dark:bg-gray-900 border-slate-300 dark:border-gray-700">
               <CardContent className="pt-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -606,34 +491,34 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                     <div className="text-sm space-y-1">
                       <div><span className="font-medium">Room:</span> {room?.number} ({room?.type})</div>
                       <div><span className="font-medium">Check-in:</span> {reservation?.check_in ? format(new Date(reservation.check_in), 'dd MMM yyyy') : ''}</div>
-                      <div><span className="font-medium">Check-out:</span> {format(new Date(), 'dd MMM yyyy')} (Today)</div>
+                      <div><span className="font-medium">Check-out:</span> {format(parseISO(hotelDay()), 'dd MMM yyyy')} (Today)</div>
                     </div>
                   </div>
                 </div>
               </CardContent>
             </Card>
 
-            
             <div className="space-y-4">
               <h3 className="font-semibold text-slate-800 dark:text-white flex items-center gap-2">
                 <CreditCard className="h-5 w-5" />
                 Additional Charges
               </h3>
 
-              {unpaidBills.length > 0 ? (
+              {paymentAmount > 0 ? (
                 <Card className="bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-700">
                   <CardContent className="pt-4">
                     <div className="space-y-3">
                       <div className="flex items-center gap-2 text-red-700 dark:text-red-300">
                         <CreditCard className="h-4 w-4" />
-                        <span className="font-medium">Outstanding Bills ({unpaidBills.length} items)</span>
+                        <span className="font-medium">Outstanding charges</span>
                       </div>
 
                       <div className="space-y-2">
+                        {roomBalance > 0 && <p>Remaining room charges: {formatCurrencyCompat(roomBalance)}</p>}
                         {unpaidBills.map((bill) => (
                           <div key={bill.id} className="flex justify-between items-center p-3 bg-white dark:bg-gray-800 rounded border">
                             <div>
-                              <div className="font-medium">{bill.description}</div>
+                              <div className="font-medium">{bill.description || bill.item_name}</div>
                               <div className="text-sm text-slate-600 dark:text-gray-300">
                                 {bill.category} • {format(new Date(bill.service_date), 'dd MMM yyyy')} • Qty: {bill.quantity}
                               </div>
@@ -669,7 +554,6 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
               )}
             </div>
 
-            
             <div className="space-y-4">
               <h3 className="font-semibold text-slate-800 dark:text-white flex items-center gap-2">
                 <DollarSign className="h-5 w-5" />
@@ -717,7 +601,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                         <div className="p-3 bg-green-100 dark:bg-green-900/30 border border-green-300 dark:border-green-600 rounded">
                           <div className="flex items-center gap-2 text-green-700 dark:text-green-300">
                             <CheckCircle className="h-4 w-4" />
-                            <span className="font-medium">Deposit will be refunded: {formatCurrencyCompat(depositAmount)}</span>
+                            <span className="font-medium">Refund to guest after charges: {formatCurrencyCompat(refund)}</span>
                           </div>
                         </div>
                       ) : (
@@ -734,8 +618,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
               </Card>
             </div>
 
-            
-            {unpaidBills.length > 0 && (paymentAmount - (depositRefund ? depositAmount : 0)) > 0 && (
+            {due > 0 && (
               <div className="space-y-4">
                 <h3 className="font-semibold text-slate-800 dark:text-white flex items-center gap-2">
                   <CreditCard className="h-5 w-5" />
@@ -745,7 +628,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                 <Card className="bg-yellow-50 dark:bg-yellow-900/20 border-yellow-200 dark:border-yellow-700">
                   <CardContent className="pt-4">
                     <div className="space-y-4">
-                      
+
                       <div className="space-y-2 text-sm">
                         <div className="flex justify-between">
                           <span>Outstanding bills:</span>
@@ -753,7 +636,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                         </div>
                         {depositRefund && (
                           <div className="flex justify-between text-green-600 dark:text-green-400">
-                            <span>Less: Deposit refund:</span>
+                            <span>Deposit applied:</span>
                             <span className="font-medium">-{formatCurrencyCompat(depositAmount)}</span>
                           </div>
                         )}
@@ -761,19 +644,18 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                         <div className="flex justify-between font-bold text-lg">
                           <span>Amount to collect:</span>
                           <span className="text-yellow-700 dark:text-yellow-300">
-                            {formatCurrencyCompat(Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)))}
+                            {formatCurrencyCompat(due)}
                           </span>
                         </div>
                       </div>
 
-                      
                       <div className="space-y-2">
                         <Label>Payment Method</Label>
                         <Select value={paymentMethod} onValueChange={(value) => {
                           setPaymentMethod(value)
                           if (value !== 'cash') {
                             setCashReceived(0)
-                            setChangeAmount(0)
+
                           }
                         }}>
                           <SelectTrigger>
@@ -789,7 +671,6 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                         </Select>
                       </div>
 
-                      
                       {paymentMethod === 'cash' && (
                         <Card className="bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-700">
                           <CardContent className="pt-4">
@@ -799,7 +680,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                               <div className="flex justify-between items-center p-3 bg-white dark:bg-gray-800 rounded border">
                                 <span className="font-medium">Amount to Collect:</span>
                                 <span className="text-xl font-bold text-green-600 dark:text-green-400">
-                                  {formatCurrencyCompat(Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)))}
+                                  {formatCurrencyCompat(due)}
                                 </span>
                               </div>
 
@@ -817,12 +698,12 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
 
                               {cashReceived > 0 && (
                                 <div className="space-y-2">
-                                  {cashReceived < Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)) ? (
+                                  {cashReceived < due ? (
                                     <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 rounded">
                                       <div className="flex justify-between items-center text-red-700 dark:text-red-300">
                                         <span className="font-medium">⚠️ Insufficient Cash:</span>
                                         <span className="font-bold">
-                                          Short: {formatCurrencyCompat(Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)) - cashReceived)}
+                                          Short: {formatCurrencyCompat(due - cashReceived)}
                                         </span>
                                       </div>
                                     </div>
@@ -831,7 +712,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                                       <div className="flex justify-between items-center">
                                         <span className="font-medium text-green-700 dark:text-green-300">✅ Change to Return:</span>
                                         <span className="text-xl font-bold text-green-700 dark:text-green-300">
-                                          {formatCurrencyCompat(changeAmount)}
+                                          {formatCurrencyCompat(change)}
                                         </span>
                                       </div>
                                     </div>
@@ -848,30 +729,29 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
               </div>
             )}
 
-            
             <Card className="bg-slate-300 dark:bg-gray-800 border-slate-400 dark:border-gray-600">
               <CardContent className="pt-4">
                 <h4 className="font-semibold text-slate-800 dark:text-white mb-3">Checkout Summary</h4>
                 <div className="space-y-2 text-sm">
                   <div className="flex justify-between">
                     <span>Unpaid bills:</span>
-                    <span>{unpaidBills.length > 0 ? formatCurrencyCompat(paymentAmount) : 'None'}</span>
+                    <span>{paymentAmount > 0 ? formatCurrencyCompat(paymentAmount) : 'None'}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>Security deposit:</span>
                     <span className={depositRefund ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}>
-                      {depositRefund ? 'Will be refunded' : 'Will be forfeited'}
+                      {depositAmount === 0 ? 'None held' : depositRefund ? formatCurrencyCompat(depositAmount) : 'Forfeited'}
                     </span>
                   </div>
-                  {unpaidBills.length > 0 && (
+                  {(paymentAmount > 0 || refund > 0) && (
                     <>
                       <hr className="border-slate-400 dark:border-gray-600" />
                       <div className="flex justify-between font-bold text-base">
                         <span>Net amount:</span>
-                        <span className={Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)) > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}>
-                          {Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)) > 0
-                            ? `Collect: ${formatCurrencyCompat(Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)))}`
-                            : `Refund: ${formatCurrencyCompat(Math.abs(paymentAmount - (depositRefund ? depositAmount : 0)))}`
+                        <span className={due > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}>
+                          {due > 0
+                            ? `Collect: ${formatCurrencyCompat(due)}`
+                            : refund > 0 ? `Refund: ${formatCurrencyCompat(refund)}` : 'Covered by deposit'
                           }
                         </span>
                       </div>
@@ -880,16 +760,7 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
                 </div>
               </CardContent>
             </Card>
-            </>
-            ) : (
-              <div className="bg-slate-800 text-slate-100 p-6 rounded-lg mb-4 text-center border overflow-hidden relative">
-                <div className="absolute top-0 left-0 w-full h-1 bg-green-500"></div>
-                <CheckCircle className="h-10 w-10 text-green-500 mx-auto mb-3" />
-                <h3 className="text-xl font-bold mb-1">Room Checked Out</h3>
-                <p className="text-slate-300 text-sm">
-                  This reservation has already been successfully checked out from the database. No further action is required.
-                </p>
-              </div>
+              </>
             )}
           </div>
         </div>
@@ -901,10 +772,10 @@ function CheckoutDialog({ room, open, onOpenChange, onCheckoutComplete }: Checko
           <Button
             onClick={handleCheckout}
             disabled={
-              loading ||
-              (unpaidBills.length > 0 &&
-                Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)) > 0 &&
-                (!paymentMethod || (paymentMethod === 'cash' && cashReceived < Math.max(0, paymentAmount - (depositRefund ? depositAmount : 0)))))
+              loading || !reservation ||
+              (
+                due > 0 &&
+                (!paymentMethod || (paymentMethod === 'cash' && cashReceived < due)))
             }
             className="bg-blue-600 hover:bg-blue-700"
           >
@@ -931,15 +802,18 @@ interface CheckinDialogProps {
 }
 
 function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinDialogProps) {
-  const [reservations, setReservations] = useState<any[]>([])
-  const [cancelledReservations, setCancelledReservations] = useState<any[]>([])
-  const [selectedReservation, setSelectedReservation] = useState<any>(null)
+  const { branding } = useBranding()
+  const [reservations, setReservations] = useState<Reservation[]>([])
+  const [cancelledReservations, setCancelledReservations] = useState<Reservation[]>([])
+  const [selectedReservation, setSelectedReservation] = useState<Reservation | null>(null)
   const [isWalkIn, setIsWalkIn] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
 
-  const [existingPayments, setExistingPayments] = useState<any[]>([])
+  const [existingPayments, setExistingPayments] = useState<{ id: string; payment_date: string; amount: number; payment_method: string }[]>([])
   const [totalPaidAmount, setTotalPaidAmount] = useState(0)
+  const [heldDeposit, setHeldDeposit] = useState(0)
+  const [balanceDue, setBalanceDue] = useState<number | null>(null)
 
   const [showPayment, setShowPayment] = useState(false)
   const [paymentMethod, setPaymentMethod] = useState<string>('')
@@ -947,117 +821,63 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
   const [paymentLoading, setPaymentLoading] = useState(false)
 
   const [cashReceived, setCashReceived] = useState<number>(0)
-  const [changeAmount, setChangeAmount] = useState<number>(0)
   const [paymentSuccess, setPaymentSuccess] = useState(false)
-  const [invoiceData, setInvoiceData] = useState<any>(null)
+  const [invoiceData, setInvoiceData] = useState<ArrivalReceipt | null>(null)
 
-  const DEPOSIT_AMOUNT = 100000
-
-  const calculateWalkInNights = (checkoutDate: Date) => {
-    const todayStart = new Date()
-    todayStart.setHours(0, 0, 0, 0)
-    const checkoutStart = new Date(checkoutDate)
-    checkoutStart.setHours(0, 0, 0, 0)
-    return Math.max(1, differenceInDays(checkoutStart, todayStart))
-  }
+  const DEPOSIT_AMOUNT = SECURITY_DEPOSIT
 
   const [walkInName, setWalkInName] = useState("")
   const [walkInPhone, setWalkInPhone] = useState("")
   const [walkInEmail, setWalkInEmail] = useState("")
-  const [walkInCheckoutDate, setWalkInCheckoutDate] = useState<Date>(addDays(new Date(), 1))
-  const [walkInNights, setWalkInNights] = useState(1)
+  const [walkInCheckoutDate, setWalkInCheckoutDate] = useState(() => addDays(parseISO(hotelDay()), 1))
+  const walkInNights = Math.max(1, differenceInDays(walkInCheckoutDate, parseISO(hotelDay())))
+  const walkInRoomTotal = Number(room?.base_price ?? room?.price ?? 0) * walkInNights
 
   const [walkInIncludeBreakfast, setWalkInIncludeBreakfast] = useState(false)
   const [walkInBreakfastQuantity, setWalkInBreakfastQuantity] = useState(1)
   const BREAKFAST_PRICE = 50000
 
-  useEffect(() => {
-    if (open && room) {
-      fetchReservations()
-    }
-  }, [open, room])
+  const breakfastTotal = walkInIncludeBreakfast ? BREAKFAST_PRICE * walkInBreakfastQuantity * walkInNights : 0
+  const depositDue = isWalkIn ? DEPOSIT_AMOUNT : Math.max(0, DEPOSIT_AMOUNT - heldDeposit)
+  const currentTotal = isWalkIn ? walkInRoomTotal + breakfastTotal + depositDue : balanceDue ?? 0
+  const changeAmount = paymentMethod === 'cash' ? Math.max(0, cashReceived - currentTotal) : 0
 
-  useEffect(() => {
-    if (open) {
-      const tomorrow = new Date()
-      tomorrow.setHours(0, 0, 0, 0)
-      tomorrow.setDate(tomorrow.getDate() + 1)
-      setWalkInCheckoutDate(tomorrow)
-    }
-  }, [open])
+  const fetchExistingPayments = useCallback(async (reservationId: string) => {
+    const balance = await getBalance(reservationId)
+    const { data, error } = await supabase.from('payments').select('*')
+      .eq('reservation_id', reservationId).eq('status', 'completed')
+      .order('payment_date', { ascending: false })
+    if (error) throw error
+    setExistingPayments(data || [])
+    setTotalPaidAmount(balance.paid)
+    setHeldDeposit(balance.held)
+    setBalanceDue(checkinDue(balance))
+  }, [])
 
-  const currentTotal = useMemo(() => {
-    if (!room) return 0
-
-    if (isWalkIn) {
-      const roomTotal = (((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0) * walkInNights
-      const breakfastTotal = walkInIncludeBreakfast ? (BREAKFAST_PRICE * walkInBreakfastQuantity * walkInNights) : 0
-      return roomTotal + breakfastTotal + DEPOSIT_AMOUNT
-    } else if (selectedReservation) {
-      const reservationTotal = (selectedReservation.total_amount || (((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0)) + DEPOSIT_AMOUNT
-      const remainingAmount = Math.max(0, reservationTotal - totalPaidAmount)
-      return remainingAmount
-    }
-
-    return 0
-  }, [isWalkIn, room, walkInNights, walkInIncludeBreakfast, walkInBreakfastQuantity, selectedReservation, DEPOSIT_AMOUNT, totalPaidAmount])
-
-  useEffect(() => {
-    if (isWalkIn && room && walkInCheckoutDate) {
-      const nights = calculateWalkInNights(walkInCheckoutDate)
-      setWalkInNights(nights)
-    }
-  }, [walkInCheckoutDate, isWalkIn, room])
-
-  useEffect(() => {
-    if (paymentMethod === 'cash' && cashReceived > 0) {
-      const change = Math.max(0, cashReceived - currentTotal)
-      setChangeAmount(change)
-    } else {
-      setChangeAmount(0)
-    }
-  }, [cashReceived, currentTotal, paymentMethod])
-
-  const fetchExistingPayments = async (reservationId: string) => {
-    try {
-      const { data: paymentsData, error: paymentsError } = await supabase
-        .from('payments')
-        .select('*')
-        .eq('reservation_id', reservationId)
-        .order('payment_date', { ascending: false })
-
-      if (paymentsError) {
-        console.error('Error fetching payments:', paymentsError)
-        setExistingPayments([])
-        setTotalPaidAmount(0)
-        return
-      }
-
-      const payments = paymentsData || []
-      const totalPaid = payments.reduce((sum, p) => sum + (p.amount || 0), 0)
-
-      console.log(`Found ${payments.length} existing payments totaling ${totalPaid} for reservation`)
-      setExistingPayments(payments)
-      setTotalPaidAmount(totalPaid)
-    } catch (err) {
-      console.error('Error fetching existing payments:', err)
-      setExistingPayments([])
-      setTotalPaidAmount(0)
-    }
-  }
-
-  const fetchReservations = async () => {
+  const fetchReservations = useCallback(async () => {
     if (!room) {
-      console.log('No room selected, skipping reservation fetch')
+
       return
     }
 
+    setLoading(true)
+    setWalkInName('')
+    setWalkInEmail('')
+    setWalkInPhone('')
+    setWalkInIncludeBreakfast(false)
+    setWalkInBreakfastQuantity(1)
+    setWalkInCheckoutDate(addDays(parseISO(hotelDay()), 1))
+    setBalanceDue(null)
+    setHeldDeposit(0)
+    setTotalPaidAmount(0)
+    setExistingPayments([])
+    setSelectedReservation(null)
+    setShowPayment(false)
+    setCashReceived(0)
+    setPaymentMethod('')
     try {
-      console.log(`Fetching reservations for room ${room.id} (${room.number})`)
 
       const data = await adminFetchCheckinReservations(String(room.id))
-
-      console.log(`Found ${data?.length || 0} reservations for room ${room.number}`)
 
       const cancelled = await adminFetchCancelledReservations(String(room.id))
       setCancelledReservations(cancelled || [])
@@ -1071,8 +891,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
         await fetchExistingPayments(firstReservation.id)
       } else {
         setIsWalkIn(true)
-        setExistingPayments([])
-        setTotalPaidAmount(0)
       }
       setError('')
     } catch (err) {
@@ -1085,77 +903,19 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
       })
       setError('Failed to fetch reservations: ' + (err instanceof Error ? err.message : 'Unknown error'))
       setReservations([])
-      setIsWalkIn(true)
+      setIsWalkIn(false)
+    } finally {
+      setLoading(false)
     }
-  }
+  }, [room, fetchExistingPayments])
 
-
-  const createInvoice = async (paymentData: any) => {
-    try {
-      const invoiceNumber = `INV-${Date.now()}`
-      let roomTotal = 0
-      let breakfastTotal = 0
-
-      if (isWalkIn) {
-        roomTotal = room ? (((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0) * walkInNights : 0
-        breakfastTotal = walkInIncludeBreakfast ? (BREAKFAST_PRICE * walkInBreakfastQuantity * walkInNights) : 0
-      } else if (selectedReservation) {
-        roomTotal = selectedReservation.total_amount || 0
-        breakfastTotal = 0
-      }
-
-      const invoiceData = {
-        invoice_number: invoiceNumber,
-        reservation_id: paymentData.reservationId,
-        guest_id: isWalkIn ? paymentData.guestId : selectedReservation?.guest_id,
-        subtotal: roomTotal + breakfastTotal,
-        tax_amount: 0,
-        service_charge: 0,
-        discount_amount: 0,
-        total_amount: roomTotal + breakfastTotal + DEPOSIT_AMOUNT,
-        status: 'paid',
-        payment_method: paymentData.method,
-        payment_reference: paymentData.transaction_id,
-        issue_date: toLocalDateString(new Date()),
-        due_date: toLocalDateString(new Date()),
-        paid_at: new Date().toISOString(),
-        notes: `Check-in payment - Room ${room?.number}`,
-        created_by: null
-      }
-
-      const { data: invoice, error } = await supabase
-        .from('invoices')
-        .insert(invoiceData)
-        .select()
-        .single()
-
-      if (error) {
-        console.error('Error creating invoice:', error)
-        throw error
-      }
-
-      return {
-        ...invoice,
-        guest_name: isWalkIn ? walkInName : selectedReservation?.guest_name,
-        room_number: room?.number,
-        room_type: room?.type,
-        nights: isWalkIn ? walkInNights : (selectedReservation ? calculateWalkInNights(new Date(selectedReservation.check_out)) : 1),
-        room_rate: room?.price,
-        room_total: roomTotal,
-        breakfast_included: isWalkIn ? walkInIncludeBreakfast : false,
-        breakfast_quantity: isWalkIn ? walkInBreakfastQuantity : 0,
-        breakfast_total: breakfastTotal,
-        deposit_amount: DEPOSIT_AMOUNT,
-        cash_received: paymentData.method === 'cash' ? cashReceived : null,
-        change_amount: paymentData.method === 'cash' ? changeAmount : null
-      }
-    } catch (error) {
-      console.error('Error creating invoice:', error)
-      throw error
+  useEffect(() => {
+    if (open && room) {
+      fetchReservations()
     }
-  }
+  }, [open, room, fetchReservations])
 
-  const printInvoice = (invoiceData: any) => {
+  const printInvoice = (invoiceData: ArrivalReceipt) => {
     const printWindow = window.open('', '_blank')
     if (!printWindow) return
 
@@ -1163,7 +923,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Invoice ${invoiceData.invoice_number}</title>
+        <title>Invoice ${receiptText(invoiceData.invoice_number)}</title>
         <style>
           body { font-family: Arial, sans-serif; margin: 20px; }
           .header { text-align: center; border-bottom: 2px solid #333; padding-bottom: 20px; }
@@ -1182,20 +942,20 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
       </head>
       <body>
         <div class="header">
-          <h1>🏨 StayManager Hotel</h1>
+          <h1>🏨 ${receiptText(branding.brandName)}</h1>
           <p>Payment Invoice</p>
         </div>
-        
+
         <div class="invoice-details">
           <div style="display: flex; justify-content: space-between;">
             <div>
-              <strong>Invoice #:</strong> ${invoiceData.invoice_number}<br>
+              <strong>Invoice #:</strong> ${receiptText(invoiceData.invoice_number)}<br>
               <strong>Date:</strong> ${new Date().toLocaleDateString()}<br>
               <strong>Time:</strong> ${new Date().toLocaleTimeString()}
             </div>
             <div>
-              <strong>Room:</strong> ${invoiceData.room_number}<br>
-              <strong>Type:</strong> ${invoiceData.room_type}<br>
+              <strong>Room:</strong> ${receiptText(invoiceData.room_number)}<br>
+              <strong>Type:</strong> ${receiptText(invoiceData.room_type)}<br>
               <strong>Status:</strong> <span style="color: green;">PAID</span>
             </div>
           </div>
@@ -1203,7 +963,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
 
         <div class="guest-info">
           <strong>👤 Guest Information:</strong><br>
-          Name: ${invoiceData.guest_name}<br>
+          Name: ${receiptText(invoiceData.guest_name)}<br>
           Check-in: ${new Date().toLocaleDateString()}<br>
           Check-out: ${new Date(invoiceData.checkout_date || Date.now()).toLocaleDateString()}<br>
           Nights: ${invoiceData.nights}
@@ -1220,7 +980,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
           </thead>
           <tbody>
             <tr>
-              <td>Room Charge (${invoiceData.room_type})</td>
+              <td>Room Charge (${receiptText(invoiceData.room_type)})</td>
               <td>${invoiceData.nights} nights</td>
               <td>${formatCurrencyCompat(invoiceData.room_rate)}</td>
               <td>${formatCurrencyCompat(invoiceData.room_total)}</td>
@@ -1245,7 +1005,8 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
         <div class="total-section">
           <div class="total-line">Subtotal: ${formatCurrencyCompat(invoiceData.subtotal)}</div>
           <div class="total-line">Security Deposit: ${formatCurrencyCompat(DEPOSIT_AMOUNT)}</div>
-          <div class="total-line grand-total">Total Amount: ${formatCurrencyCompat(invoiceData.total_amount)}</div>
+          <div class="total-line">Previously paid: ${formatCurrencyCompat(invoiceData.subtotal + DEPOSIT_AMOUNT - invoiceData.total_amount)}</div>
+          <div class="total-line grand-total">Received now: ${formatCurrencyCompat(invoiceData.total_amount)}</div>
         </div>
 
         <div class="payment-info">
@@ -1255,7 +1016,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
             Amount Paid: ${formatCurrencyCompat(invoiceData.cash_received)}<br>
             Change: ${formatCurrencyCompat(invoiceData.change_amount)}<br>
           ` : ''}
-          Transaction ID: ${invoiceData.payment_reference}<br>
+          Transaction ID: ${receiptText(invoiceData.payment_reference)}<br>
           Status: <strong style="color: green;">PAID</strong>
         </div>
 
@@ -1276,194 +1037,42 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
     }, 500)
   }
 
-  const processPayment = async (method: string, amount: number) => {
-    setPaymentLoading(true)
-    try {
-      if (method === 'cash' && cashReceived < amount) {
-        throw new Error(`Insufficient cash. Received: ${formatCurrencyCompat(cashReceived)}, Required: ${formatCurrencyCompat(amount)}`)
-      }
-
-      console.log(`Processing payment: ${formatCurrencyCompat(amount)} via ${method}`)
-
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      const paymentResponse = {
-        success: true,
-        transaction_id: `PAY-${Date.now()}`,
-        amount: amount,
-        method: method,
-        timestamp: new Date().toISOString(),
-        cash_received: method === 'cash' ? cashReceived : null,
-        change_amount: method === 'cash' ? changeAmount : null,
-        reservationId: null
-      }
-
-      console.log('Payment successful:', paymentResponse)
-      return paymentResponse
-    } catch (error) {
-      console.error('Payment failed:', error)
-      throw new Error(error instanceof Error ? error.message : 'Payment processing failed')
-    } finally {
-      setPaymentLoading(false)
-    }
-  }
-
   const handlePayment = async () => {
-    if (!paymentMethod || currentTotal <= 0) {
-      setError('Please select payment method and verify amount')
+    if (!room || paymentLoading || (!isWalkIn && (!selectedReservation || balanceDue === null))) return
+    if (currentTotal > 0 && (!paymentMethod || (paymentMethod === 'cash' && cashReceived < currentTotal))) {
+      setError('Verify the payment method and amount received')
       return
     }
-
-    if (!room) return
-
     setPaymentLoading(true)
     setError("")
-
     try {
-      const paymentResponse = await processPayment(paymentMethod, currentTotal)
-
-      let reservationId = null
-      let guestId = null
-
-      if (isWalkIn) {
-        if (!walkInName.trim() || !walkInPhone.trim()) {
-          throw new Error("Please fill in guest name and phone")
-        }
-
-        let existingGuestId = null
-        if (walkInEmail.trim()) {
-          const { data: byEmail } = await supabase
-            .from('guests')
-            .select('id')
-            .eq('email', walkInEmail.trim())
-            .maybeSingle()
-          if (byEmail) existingGuestId = byEmail.id
-        }
-        if (!existingGuestId && walkInPhone.trim()) {
-          const { data: byPhone } = await supabase
-            .from('guests')
-            .select('id')
-            .eq('phone', walkInPhone.trim())
-            .maybeSingle()
-          if (byPhone) existingGuestId = byPhone.id
-        }
-
-        if (existingGuestId) {
-          guestId = existingGuestId
-        } else {
-          const { data: newGuest, error: createGuestError } = await supabase
-            .from('guests')
-            .insert({
-              full_name: walkInName.trim(),
-              email: walkInEmail.trim() || null,
-              phone: walkInPhone.trim()
-            })
-            .select('id')
-            .single()
-
-          if (createGuestError) throw createGuestError
-          guestId = newGuest.id
-        }
-
-        const checkInDate = new Date()
-        const checkInStart = new Date(checkInDate); checkInStart.setHours(0, 0, 0, 0)
-        const minCheckout = new Date(checkInStart); minCheckout.setDate(minCheckout.getDate() + 1)
-        const effectiveCheckoutDate = walkInCheckoutDate > minCheckout ? walkInCheckoutDate : minCheckout
-        const effectiveNights = Math.max(1, walkInNights)
-        const roomTotal = (((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0) * effectiveNights
-        const breakfastTotal = walkInIncludeBreakfast ? (BREAKFAST_PRICE * walkInBreakfastQuantity * effectiveNights) : 0
-        const bookingId = `BK-${Date.now().toString().slice(-8)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`
-
-        const { data: reservation, error: reservationError } = await supabase
-          .from('reservations')
-          .insert({
-            booking_id: bookingId,
-            room_id: room.id,
-            guest_id: guestId,
-            guest_name: walkInName.trim(),
-            guest_phone: walkInPhone.trim(),
-            guest_email: walkInEmail.trim() || null,
-            check_in: toLocalDateString(checkInDate),
-            check_out: toLocalDateString(effectiveCheckoutDate),
-            room_rate: (((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0),
-            room_total: roomTotal,
-            total_amount: currentTotal,
-            total_price: currentTotal,
-            room_number: room.number,
-            room_type: room.type,
-            guest_count: 1,
-            status: 'checked-in',
-            payment_status: 'paid',
-            actual_check_in: checkInDate.toISOString(),
-            breakfast_included: walkInIncludeBreakfast,
-            breakfast_pax: walkInIncludeBreakfast ? walkInBreakfastQuantity : 0,
-            breakfast_price: walkInIncludeBreakfast ? BREAKFAST_PRICE : 0,
-            breakfast_total: breakfastTotal,
-            adults: 1,
-            children: 0
-          })
-          .select()
-          .single()
-
-        if (reservationError) throw reservationError
-        reservationId = reservation.id
-      } else {
-        if (!selectedReservation) {
-          throw new Error("Please select a reservation")
-        }
-
-        const { error: updateError } = await supabase
-          .from('reservations')
-          .update({
-            status: 'checked-in',
-            actual_check_in: new Date().toISOString(),
-            payment_status: 'paid',
-            room_number: room.number,
-            room_type: room.type
-          })
-          .eq('id', selectedReservation.id)
-
-        if (updateError) throw updateError
-        reservationId = selectedReservation.id
-        guestId = selectedReservation.guest_id
-      }
-
-      const { error: roomError } = await supabase
-        .from('rooms')
-        .update({ status: 'occupied' })
-        .eq('id', room.id)
-
-      if (roomError) throw roomError
-
-      const invoice = await createInvoice({
-        ...paymentResponse,
-        reservationId,
-        guestId
+      const result = await settleStay({
+        action: isWalkIn ? 'walkin' : 'checkin', room: String(room.id),
+        reservation: isWalkIn ? undefined : selectedReservation?.id, amount: currentTotal,
+        method: currentTotal > 0 ? paymentMethod : '',
+        booking: isWalkIn ? {
+          name: walkInName, email: walkInEmail.trim(), phone: walkInPhone,
+          checkIn: hotelDay(), checkOut: toLocalDateString(walkInCheckoutDate),
+          rate: Number(room.base_price ?? room.price), adults: 1, children: 0,
+          breakfast: walkInIncludeBreakfast ? walkInBreakfastQuantity : 0
+        } : undefined
       })
-
-      const { error: paymentError } = await supabase
-        .from('payments')
-        .insert({
-          reservation_id: reservationId,
-          amount: currentTotal,
-          payment_method: paymentMethod,
-          payment_date: new Date().toISOString(),
-          status: 'completed',
-          transaction_id: paymentResponse.transaction_id,
-          notes: `Check-in payment - Room ${room?.number}`
-        })
-
-      if (paymentError) {
-        console.error('Error creating payment record:', paymentError)
-      }
-
-      setInvoiceData(invoice)
+      if (result.error) throw new Error(result.error)
+      const { invoice, stay, received } = result.data
+      setInvoiceData({
+        ...invoice, guest_name: stay.guest_name, room_number: room.number, room_type: room.type,
+        nights: differenceInDays(parseISO(stay.check_out), parseISO(stay.check_in)),
+        checkout_date: stay.check_out, room_rate: stay.room_rate, room_total: stay.room_total,
+        breakfast_included: stay.breakfast_included, breakfast_quantity: stay.breakfast_pax,
+        breakfast_total: stay.breakfast_total, deposit_amount: DEPOSIT_AMOUNT, total_amount: received,
+        cash_received: paymentMethod === 'cash' ? cashReceived : null, change_amount: changeAmount
+      })
       setPaymentSuccess(true)
       toast.success('Guest checked in successfully')
 
-    } catch (error: any) {
+    } catch (error) {
       console.error('Payment failed:', error)
-      const errDetail = error?.message || error?.error_description || (typeof error === 'object' ? JSON.stringify(error) : String(error));
+      const errDetail = error instanceof Error ? error.message : 'Refresh the room and try again.';
       setError('Payment failed: ' + errDetail)
       toast.error('Check-in failed', { description: errDetail })
     } finally {
@@ -1496,7 +1105,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
           setShowPayment(false)
           setPaymentMethod('')
           setCashReceived(0)
-          setChangeAmount(0)
           onCheckinComplete()
           onOpenChange(false)
         }
@@ -1513,7 +1121,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
           </DialogHeader>
 
           <div className="space-y-6 py-4">
-            
+
             <Card className="bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-700">
               <CardContent className="pt-4">
                 <div className="space-y-3">
@@ -1547,7 +1155,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                   )}
                   <hr className="border-green-200 dark:border-green-700" />
                   <div className="flex justify-between items-center">
-                    <span className="font-bold text-lg">Total Paid:</span>
+                    <span className="font-bold text-lg">Received now</span>
                     <span className="font-bold text-xl text-green-600 dark:text-green-400">
                       {formatCurrencyCompat(invoiceData.total_amount)}
                     </span>
@@ -1556,7 +1164,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
               </CardContent>
             </Card>
 
-            
             <div className="flex gap-3 justify-center">
               <Button
                 onClick={() => printInvoice(invoiceData)}
@@ -1580,7 +1187,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
             </div>
 
             <div className="text-center text-sm text-slate-600 dark:text-gray-300">
-              <p>✨ Room status has been updated to "Occupied"</p>
+              <p>✨ Room status is now Occupied</p>
               <p>📋 Invoice has been saved to billing records</p>
               <p>🔄 You can view this invoice in the Billing page</p>
             </div>
@@ -1606,21 +1213,19 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
         <div className="overflow-y-auto max-h-[70vh] pr-2">
           <div className="space-y-6 py-4">
 
-            
             <Card className="bg-slate-200 dark:bg-gray-900 border-slate-300 dark:border-gray-700">
               <CardContent className="pt-4">
                 <div className="flex justify-between items-center">
                   <div className="space-y-1">
                     <h3 className="font-semibold text-lg text-slate-800 dark:text-gray-100">Room {room?.number}</h3>
                     <p className="text-slate-700 dark:text-gray-200">{room?.type}</p>
-                    <p className="text-sm text-slate-600 dark:text-gray-300">Floor {room?.floor || 'N/A'}</p>
+                    <p className="text-sm text-slate-600 dark:text-gray-300">Floor {room?.floor ?? 'N/A'}</p>
                   </div>
                   <Badge className="bg-slate-300 dark:bg-gray-700 text-slate-800 dark:text-gray-200 border-slate-400 dark:border-gray-600">Ready for Check-in</Badge>
                 </div>
               </CardContent>
             </Card>
 
-            
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h4 className="font-semibold text-slate-800 dark:text-white">Guest Information</h4>
@@ -1674,11 +1279,11 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                             </div>
                             <div className="md:col-span-2 flex items-center gap-2">
                               <CreditCard className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-                              <span className="font-medium">Deposit Required:</span> <span className="font-semibold text-lg text-orange-600 dark:text-orange-400">{formatCurrencyCompat(DEPOSIT_AMOUNT)}</span>
+                              <span className="font-medium">Deposit due</span> <span className="font-semibold text-lg text-orange-600 dark:text-orange-400">{formatCurrencyCompat(depositDue)}</span>
                             </div>
                             <div className="md:col-span-2 flex items-center gap-2 p-2 bg-slate-400 dark:bg-gray-700 rounded-lg">
                               <CreditCard className="h-5 w-5 text-green-600 dark:text-green-400" />
-                              <span className="font-bold text-green-700 dark:text-green-300">Total Payment:</span> <span className="font-bold text-xl text-green-700 dark:text-green-300">{selectedReservation ? formatCurrencyCompat(selectedReservation.total_amount + DEPOSIT_AMOUNT) : ''}</span>
+                              <span className="font-bold text-green-700 dark:text-green-300">Due now</span> <span className="font-bold text-xl text-green-700 dark:text-green-300">{selectedReservation ? formatCurrencyCompat(currentTotal) : ''}</span>
                             </div>
                             {selectedReservation?.guest_email && (
                               <div className="md:col-span-2 flex items-center gap-2">
@@ -1761,7 +1366,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                     </div>
                   </div>
 
-                  
                   <div className="space-y-4">
                     <h5 className="font-medium text-slate-800 dark:text-white flex items-center gap-2">
                       <Calendar className="h-4 w-4" />
@@ -1772,7 +1376,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                         <Label>Check-in Date</Label>
                         <div className="h-11 px-3 py-2 bg-slate-200 dark:bg-gray-700 border border-slate-300 dark:border-gray-600 rounded-md flex items-center font-medium">
                           <Calendar className="mr-2 h-4 w-4" />
-                          {format(new Date(), 'dd MMM yyyy')}
+                          {format(parseISO(hotelDay()), 'dd MMM yyyy')}
                         </div>
                         <p className="text-xs text-slate-600 dark:text-gray-400">Today (immediate check-in)</p>
                       </div>
@@ -1797,7 +1401,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                               mode="single"
                               selected={walkInCheckoutDate}
                               onSelect={(date) => date && setWalkInCheckoutDate(date)}
-                              disabled={(date) => date <= new Date()}
+                              disabled={(date) => toLocalDateString(date) <= hotelDay()}
                               initialFocus
                             />
                           </PopoverContent>
@@ -1812,7 +1416,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                       </div>
                     </div>
 
-                    
                     <div className="space-y-4">
                       <h5 className="font-medium text-slate-800 dark:text-white flex items-center gap-2">
                         <Utensils className="h-4 w-4" />
@@ -1870,7 +1473,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                       </div>
                     </div>
 
-                    
                     <Card className="bg-slate-200 dark:bg-gray-700 border-slate-300 dark:border-gray-600">
                       <CardContent className="pt-3 pb-3">
                         <div className="space-y-2 text-sm">
@@ -1880,7 +1482,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                           </div>
                           <div className="flex justify-between">
                             <span>Room total ({walkInNights} nights):</span>
-                            <span className="font-semibold">{room ? formatCurrencyCompat((((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0) * walkInNights) : ''}</span>
+                            <span className="font-semibold">{room ? formatCurrencyCompat(walkInRoomTotal) : ''}</span>
                           </div>
                           {walkInIncludeBreakfast && (
                             <div className="flex justify-between text-blue-600 dark:text-blue-400">
@@ -1904,7 +1506,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                 </div>
               )}
 
-              
               {cancelledReservations.length > 0 && (
                 <div className="space-y-2">
                   <Label className="text-muted-foreground">Cancelled Reservations</Label>
@@ -1937,7 +1538,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
               )}
             </div>
 
-            
             {showPayment && (
               <Card className="bg-slate-300 dark:bg-gray-800 border-slate-400 dark:border-gray-600">
                 <CardContent className="pt-4">
@@ -1947,7 +1547,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                   </h4>
 
                   <div className="space-y-4">
-                    
+
                     {!isWalkIn && existingPayments.length > 0 && (
                       <div className="space-y-2 p-3 bg-green-50 dark:bg-green-900/20 rounded-lg border border-green-200 dark:border-green-700">
                         <h5 className="font-semibold text-green-800 dark:text-green-300 flex items-center gap-2">
@@ -1974,12 +1574,11 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                       </div>
                     )}
 
-                    
                     <div className="space-y-2 p-3 bg-slate-200 dark:bg-gray-700 rounded-lg border">
                       <div className="flex justify-between items-center">
-                        <span className="font-medium">Room Amount:</span>
+                        <span className="font-medium">{isWalkIn ? 'Room amount' : 'Reservation total'}</span>
                         <span className="font-semibold">
-                          {room && formatCurrencyCompat((((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0) * walkInNights)}
+                          {formatCurrencyCompat(isWalkIn ? walkInRoomTotal : Number(selectedReservation?.total_amount ?? 0))}
                         </span>
                       </div>
                       {isWalkIn && walkInIncludeBreakfast && (
@@ -1991,14 +1590,20 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                         </div>
                       )}
                       <div className="flex justify-between items-center">
-                        <span className="font-medium text-orange-600 dark:text-orange-400">Security Deposit:</span>
+                        <span className="font-medium text-orange-600 dark:text-orange-400">Deposit due</span>
                         <span className="font-semibold text-orange-600 dark:text-orange-400">
-                          {formatCurrencyCompat(DEPOSIT_AMOUNT)}
+                          {formatCurrencyCompat(depositDue)}
                         </span>
                       </div>
+                      {!isWalkIn && totalPaidAmount > 0 && (
+                        <div className="flex justify-between text-green-700 dark:text-green-300">
+                          <span>Reservation paid</span>
+                          <span>-{formatCurrencyCompat(totalPaidAmount)}</span>
+                        </div>
+                      )}
                       <hr className="border-slate-300 dark:border-gray-600" />
                       <div className="flex justify-between items-center">
-                        <span className="font-bold text-lg">Total Payment:</span>
+                        <span className="font-bold text-lg">Due now</span>
                         <span className="text-xl font-bold text-green-600 dark:text-green-400">
                           {formatCurrencyCompat(currentTotal)}
                         </span>
@@ -2008,13 +1613,12 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                       </p>
                     </div>
 
-                    <div className="space-y-2">
+                    {currentTotal === 0 ? <p>Paid in full. No payment required.</p> : <div className="space-y-2">
                       <Label>Payment Method</Label>
                       <Select value={paymentMethod} onValueChange={(value) => {
                         setPaymentMethod(value)
                         if (value !== 'cash') {
                           setCashReceived(0)
-                          setChangeAmount(0)
                         }
                       }}>
                         <SelectTrigger>
@@ -2028,10 +1632,8 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                           <SelectItem value="ewallet">📱 E-Wallet</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
-
-                    
-                    {paymentMethod === 'cash' && (
+                    </div>}
+                    {currentTotal > 0 && paymentMethod === 'cash' && (
                       <Card className="bg-yellow-50 dark:bg-yellow-900/20 border-yellow-200 dark:border-yellow-700">
                         <CardContent className="pt-4">
                           <h5 className="font-semibold text-yellow-800 dark:text-yellow-300 mb-3 flex items-center gap-2">
@@ -2039,7 +1641,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                           </h5>
 
                           <div className="space-y-4">
-                            
+
                             <div className="flex justify-between items-center p-3 bg-white dark:bg-gray-800 rounded-lg border">
                               <span className="font-medium">Amount to Pay:</span>
                               <span className="text-xl font-bold text-green-600 dark:text-green-400">
@@ -2047,7 +1649,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                               </span>
                             </div>
 
-                            
                             <div className="space-y-2">
                               <Label htmlFor="cashReceived">Cash Received</Label>
                               <Input
@@ -2061,7 +1662,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                               />
                             </div>
 
-                            
                             <div className="space-y-2">
                               <Label>Quick Amounts</Label>
                               <div className="grid grid-cols-3 gap-2">
@@ -2084,7 +1684,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                               </div>
                             </div>
 
-                            
                             {cashReceived > 0 && (
                               <div className="space-y-2">
                                 {cashReceived < currentTotal ? (
@@ -2113,30 +1712,6 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                       </Card>
                     )}
 
-                    <div className="flex gap-2">
-                      <Button
-                        variant="outline"
-                        onClick={() => setShowPayment(false)}
-                        disabled={paymentLoading}
-                        className="flex-1"
-                      >
-                        Back
-                      </Button>
-                      <Button
-                        onClick={handlePayment}
-                        disabled={!paymentMethod || paymentLoading}
-                        className="flex-1 bg-green-600 hover:bg-green-700"
-                      >
-                        {paymentLoading ? (
-                          <>
-                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                            Processing...
-                          </>
-                        ) : (
-                          `Pay ${formatCurrencyCompat(currentTotal)}`
-                        )}
-                      </Button>
-                    </div>
                   </div>
                 </CardContent>
               </Card>
@@ -2154,6 +1729,11 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading || paymentLoading}>
             Cancel
           </Button>
+          {showPayment && (
+            <Button variant="outline" onClick={() => setShowPayment(false)} disabled={paymentLoading}>
+              Back
+            </Button>
+          )}
           {!showPayment ? (
             <Button
               onClick={handleCheckin}
@@ -2165,7 +1745,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
           ) : (
             <Button
               onClick={handlePayment}
-              disabled={!paymentMethod || paymentLoading}
+              disabled={paymentLoading || (currentTotal > 0 && (!paymentMethod || (paymentMethod === 'cash' && cashReceived < currentTotal))) || (!isWalkIn && balanceDue === null)}
               className="bg-green-600 hover:bg-green-700"
             >
               {paymentLoading ? (
@@ -2174,7 +1754,7 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
                   Processing Payment...
                 </>
               ) : (
-                `Complete Check-in - ${formatCurrencyCompat(currentTotal)}`
+                currentTotal === 0 ? 'Check in - Paid in full' : `Record ${formatCurrencyCompat(currentTotal)} and check in`
               )}
             </Button>
           )}
@@ -2185,20 +1765,17 @@ function CheckinDialog({ room, open, onOpenChange, onCheckinComplete }: CheckinD
 }
 
 function GuestHistoryDialog({ reservation, open, onOpenChange }: {
-  reservation: any
+  reservation: CalendarStay | null
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const [history, setHistory] = useState<any[]>([])
-  const [payments, setPayments] = useState<any[]>([])
-  const [billingItems, setBillingItems] = useState<any[]>([])
+  const [history, setHistory] = useState<GuestHistory['history']>([])
+  const [payments, setPayments] = useState<GuestHistory['payments']>([])
+  const [billingItems, setBillingItems] = useState<GuestHistory['billingItems']>([])
   const [loading, setLoading] = useState(false)
 
-  useEffect(() => {
-    if (open && reservation) fetchHistory()
-  }, [open, reservation])
-
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
+    if (!reservation) return
     setLoading(true)
     try {
       const { history: historyData, payments: paymentsData, billingItems: billingData } = await adminFetchGuestHistory(reservation.guest_id, reservation.id)
@@ -2209,7 +1786,11 @@ function GuestHistoryDialog({ reservation, open, onOpenChange }: {
     } finally {
       setLoading(false)
     }
-  }
+  }, [reservation])
+
+  useEffect(() => {
+    if (open && reservation) fetchHistory()
+  }, [open, reservation, fetchHistory])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -2238,7 +1819,7 @@ function GuestHistoryDialog({ reservation, open, onOpenChange }: {
                   </div>
                 </CardContent>
               </Card>
-              
+
               <Card>
                 <CardContent className="pt-4">
                   <h3 className="font-semibold text-lg mb-2">Current Stay Detail</h3>
@@ -2382,62 +1963,15 @@ function CalendarBookingDialog({ room, date, open, onOpenChange, onReservationCo
     setError("")
 
     try {
-      let guestId = null
-      const { data: existingGuest } = await supabase
-        .from('guests')
-        .select('id')
-        .eq('phone', guestIdNumber.trim())
-        .maybeSingle()
-
-      if (existingGuest) {
-        guestId = existingGuest.id
-      } else {
-        const { data: newGuest, error: guestError } = await supabase
-          .from('guests')
-          .insert({
-            full_name: guestName.trim(),
-            phone: guestIdNumber.trim(),
-            email: guestEmail.trim() || null
-          })
-          .select('id')
-          .single()
-
-        if (guestError) throw guestError
-        guestId = newGuest.id
-      }
-
-      const bookingId = `BK-${Date.now().toString().slice(-8)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`
-
-      const { error: resError } = await supabase
-        .from('reservations')
-        .insert({
-          booking_id: bookingId,
-          room_id: room.id,
-          guest_id: guestId,
-          guest_name: guestName.trim(),
-          guest_phone: guestIdNumber.trim(),
-          guest_email: guestEmail.trim() || null,
-          check_in: format(date, 'yyyy-MM-dd'),
-          check_out: format(checkoutDate, 'yyyy-MM-dd'),
-          room_rate: roomRate,
-          room_total: totalAmount,
-          total_amount: totalAmount,
-          total_price: totalAmount,
-          room_number: room.number,
-          room_type: room.type,
-          guest_count: adults + children,
-          adults,
-          children,
-          status: 'confirmed',
-          payment_status: 'pending',
-          breakfast_included: false,
-          breakfast_pax: 0,
-          breakfast_price: 0,
-          breakfast_total: 0,
-        })
-
-      if (resError) throw resError
-
+      const result = await settleStay({
+        action: 'reserve', room: String(room.id), amount: 0, method: '',
+        booking: {
+          name: guestName, phone: guestIdNumber, email: guestEmail.trim(),
+          checkIn: format(date, 'yyyy-MM-dd'), checkOut: format(checkoutDate, 'yyyy-MM-dd'),
+          rate: roomRate, adults, children, breakfast: 0
+        }
+      })
+      if (result.error) throw new Error(result.error)
       toast.success('Reservation created successfully')
       onReservationComplete()
       onOpenChange(false)
@@ -2465,7 +1999,7 @@ function CalendarBookingDialog({ room, date, open, onOpenChange, onReservationCo
 
         <div className="overflow-y-auto max-h-[65vh] pr-2">
           <div className="space-y-6 py-4">
-            
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label className="flex items-center gap-2">
@@ -2490,7 +2024,6 @@ function CalendarBookingDialog({ room, date, open, onOpenChange, onReservationCo
               </div>
             </div>
 
-            
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-2">
                 <Label>Check-in</Label>
@@ -2527,7 +2060,6 @@ function CalendarBookingDialog({ room, date, open, onOpenChange, onReservationCo
               </div>
             </div>
 
-            
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Adults</Label>
@@ -2547,7 +2079,6 @@ function CalendarBookingDialog({ room, date, open, onOpenChange, onReservationCo
               </div>
             </div>
 
-            
             <Card className="bg-slate-200 dark:bg-gray-700 border-slate-300 dark:border-gray-600">
               <CardContent className="pt-3 pb-3">
                 <div className="space-y-2 text-sm">
@@ -2601,16 +2132,15 @@ export default function OccupancyPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  
   const [calendarStartDate, setCalendarStartDate] = useState(new Date())
-  const [calendarReservations, setCalendarReservations] = useState<any[]>([])
-  
+  const [calendarReservations, setCalendarReservations] = useState<CalendarStay[]>([])
+
   const fetchCalendarReservations = async (startDate: Date) => {
     try {
-      
+
       const endDate = addDays(startDate, 14)
       const data = await adminFetchCalendarReservations(format(subDays(startDate, 1), 'yyyy-MM-dd'), format(endDate, 'yyyy-MM-dd'))
-      
+
       setCalendarReservations(data)
     } catch (err) {
       console.error('Error fetching calendar reservations:', err)
@@ -2631,12 +2161,11 @@ export default function OccupancyPage() {
   const [checkinDialogOpen, setCheckinDialogOpen] = useState(false)
   const [checkoutDialogOpen, setCheckoutDialogOpen] = useState(false)
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false)
-  const [selectedHistoryReservation, setSelectedHistoryReservation] = useState<any>(null)
+  const [selectedHistoryReservation, setSelectedHistoryReservation] = useState<CalendarStay | null>(null)
   const [calendarBookingDialogOpen, setCalendarBookingDialogOpen] = useState(false)
   const [calendarSelectedDate, setCalendarSelectedDate] = useState<Date | null>(null)
-  const [housekeepingStaff, setHousekeepingStaff] = useState<any[]>([])
+  const [housekeepingStaff, setHousekeepingStaff] = useState<{ id: number; full_name: string; role: string }[]>([])
 
-  
   const [cleaningDialogRoom, setCleaningDialogRoom] = useState<Room | null>(null)
   const [cleaningAssignedTo, setCleaningAssignedTo] = useState<string>("")
   const [cleaningSubmitting, setCleaningSubmitting] = useState(false)
@@ -2645,29 +2174,7 @@ export default function OccupancyPage() {
     if (!cleaningDialogRoom) return
     setCleaningSubmitting(true)
     try {
-      const { error: updateErr } = await supabase
-        .from('rooms')
-        .update({ status: 'available' })
-        .eq('id', cleaningDialogRoom.id)
-      if (updateErr) throw updateErr
-
-      
-      if (cleaningAssignedTo) {
-        try {
-          await supabase.from('housekeeping_tasks').insert({
-            room_id: cleaningDialogRoom.id,
-            assigned_to: cleaningAssignedTo,
-            status: 'completed',
-            task_type: 'checkout',
-            title: `Room ${cleaningDialogRoom.number} cleaning`,
-            completed_at: new Date().toISOString(),
-          })
-        } catch (logErr) {
-          
-          console.warn('Housekeeping task log failed (non-fatal):', logErr)
-        }
-      }
-
+      await completeCheckoutCleaning(String(cleaningDialogRoom.id), cleaningAssignedTo)
       toast.success('Room marked as clean')
       await fetchRooms()
       setCleaningDialogRoom(null)
@@ -2712,16 +2219,16 @@ export default function OccupancyPage() {
       const reservationsData = await adminFetchActiveReservations()
 
       const occupiedRoomIds = new Set(
-        reservationsData.filter((r: any) => r.status === 'checked-in').map((r: any) => r.room_id)
+        reservationsData.filter((r) => r.status === 'checked-in').map((r) => r.room_id)
       )
       const reservedRoomIds = new Set(
-        reservationsData.filter((r: any) => r.status === 'confirmed').map((r: any) => r.room_id)
+        reservationsData.filter((r) => r.status === 'confirmed').map((r) => r.room_id)
       )
 
       const updatedRooms = roomsData.map(room => {
         if (occupiedRoomIds.has(room.id)) {
           return { ...room, status: 'occupied' }
-        } else if (reservedRoomIds.has(room.id)) {
+        } else if (room.status === 'available' && reservedRoomIds.has(room.id)) {
           return { ...room, status: 'reserved' }
         }
         return room
@@ -2747,12 +2254,9 @@ export default function OccupancyPage() {
     await fetchCalendarReservations(calendarStartDate)
   }
 
-  
   const calendarStartDateRef = useRef(calendarStartDate)
   useEffect(() => { calendarStartDateRef.current = calendarStartDate }, [calendarStartDate])
 
-  
-  
   const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scheduleRefetch = useCallback(() => {
     if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current)
@@ -2785,7 +2289,7 @@ export default function OccupancyPage() {
       }, scheduleRefetch)
       .subscribe((status) => {
         if (status === 'SUBSCRIBED' && hadDisconnectRef.current) {
-          
+
           hadDisconnectRef.current = false
           scheduleRefetch()
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
@@ -2799,7 +2303,6 @@ export default function OccupancyPage() {
     }
   }, [scheduleRefetch])
 
-  
   useEffect(() => {
     const refetchIfVisible = () => {
       if (document.visibilityState === 'visible') scheduleRefetch()
@@ -2835,15 +2338,6 @@ export default function OccupancyPage() {
   const roomTypes = [...new Set(rooms.map(room => room.type))]
   const floors = [...new Set(rooms.map(room => room.floor))].filter(f => f !== undefined && f !== null).sort((a, b) => (a as number) - (b as number))
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount)
-  }
-
   const stats = {
     totalRooms: rooms.length,
     availableRooms: rooms.filter(r => r.status === 'available').length,
@@ -2853,7 +2347,7 @@ export default function OccupancyPage() {
   }
 
   const occupancyRate = stats.totalRooms > 0
-    ? Math.round(((stats.occupiedRooms + stats.reservedRooms) / stats.totalRooms) * 100)
+    ? Math.round((stats.occupiedRooms / stats.totalRooms) * 100)
     : 0
 
   if (error) {
@@ -2908,7 +2402,6 @@ export default function OccupancyPage() {
         </div>
       </div>
 
-      
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -2962,7 +2455,6 @@ export default function OccupancyPage() {
         </Card>
       </div>
 
-            
       <div className="flex justify-between items-center mb-4">
         <h2 className="text-2xl font-bold">Room Occupancy & Management</h2>
         <Button onClick={() => setShowFilters(!showFilters)} variant="outline">
@@ -3042,7 +2534,6 @@ export default function OccupancyPage() {
         </Card>
       )}
 
-      
       <div className="space-y-4 mt-8 mb-12">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div className="flex items-center gap-2">
@@ -3083,7 +2574,7 @@ export default function OccupancyPage() {
             </div>
           </div>
         </div>
-        
+
         <Card className="overflow-hidden border-slate-200 dark:border-gray-800 shadow-sm">
           <div className="overflow-x-auto">
             <div className="min-w-[1200px] p-0">
@@ -3099,7 +2590,7 @@ export default function OccupancyPage() {
                   ))}
                 </div>
               </div>
-              
+
               <div className="divide-y divide-slate-100 dark:divide-gray-800 p-4">
                 {filteredRooms.map(room => (
                   <div key={room.id} className="flex items-center py-2 hover:bg-slate-50 dark:hover:bg-gray-900/50 transition-colors rounded-lg group">
@@ -3118,12 +2609,11 @@ export default function OccupancyPage() {
                         const KNOWN_STATUSES = new Set(['confirmed', 'checked-in', 'overdue', 'checked-out'])
                         const matchingReservations = calendarReservations.filter(r => {
                           if (r.room_id !== room.id) return false;
-                          
+
                           if (!r.status || !KNOWN_STATUSES.has(r.status)) return false;
                           if (!r.check_in || !r.check_out) return false;
                           const ci = new Date(r.check_in); ci.setHours(0,0,0,0);
-                          
-                          
+
                           const effectiveCheckOutRaw = r.status === 'checked-out' && r.actual_check_out
                             ? r.actual_check_out
                             : r.check_out;
@@ -3133,14 +2623,21 @@ export default function OccupancyPage() {
                         })
                         const statusPriority: Record<string, number> = { 'checked-in': 0, 'overdue': 1, 'confirmed': 2, 'checked-out': 3 }
                         const reservation = matchingReservations.sort((a, b) => (statusPriority[a.status] ?? 99) - (statusPriority[b.status] ?? 99))[0] || null
-                        
+
                         return (
                           <div 
                             key={i} 
                             onClick={() => {
                               setSelectedRoom(room)
                               if (reservation) {
-                                if (reservation.status === 'confirmed') setCheckinDialogOpen(true)
+                                if (reservation.status === 'confirmed') {
+                                  const today = hotelDay()
+                                  if (reservation.check_in > today || reservation.check_out <= today) {
+                                    toast.info('Check-in is available during the booked stay only.')
+                                    return
+                                  }
+                                  setCheckinDialogOpen(true)
+                                }
                                 else if (reservation.status === 'checked-in' || reservation.status === 'overdue') setCheckoutDialogOpen(true)
                                 else if (reservation.status === 'checked-out') {
                                   setSelectedHistoryReservation(reservation)
@@ -3150,8 +2647,7 @@ export default function OccupancyPage() {
                                 if (room.status === 'cleaning') return
                                 const clickedDate = new Date(date)
                                 clickedDate.setHours(0,0,0,0)
-                                const today = new Date()
-                                today.setHours(0,0,0,0)
+                                const today = parseISO(hotelDay())
                                 if (clickedDate.getTime() === today.getTime()) {
                                   setCheckinDialogOpen(true)
                                 } else if (clickedDate > today) {
@@ -3230,7 +2726,6 @@ export default function OccupancyPage() {
         </Button>
       </div>
 
-      
       {showFilters && (
         <Card>
           <CardHeader>
@@ -3302,30 +2797,28 @@ export default function OccupancyPage() {
         </Card>
       )}
 
-      
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredRooms.map((room) => (
           <Card key={room.id} className="hover:shadow-lg transition-shadow">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium">
                 Room {room.number}
-                {room.floor && (
+                {room.floor != null && (
                   <span className="block text-xs text-muted-foreground">
                     Floor {room.floor}
                   </span>
                 )}
               </CardTitle>
-              <Badge className={statusVariants[(room.status || "available") as "available"|"occupied"|"reserved"|"cleaning"|"maintenance"|"out-of-order"]}>
+              <Badge className={statusVariants[(room.status || "available") as "available"|"occupied"|"reserved"|"cleaning"|"maintenance"|"out_of_order"]}>
                 {room.status ? room.status.charAt(0).toUpperCase() + room.status.slice(1) : 'Available'}
               </Badge>
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">{room.type}</div>
               <p className="text-xs text-muted-foreground">
-                {formatCurrencyCompat((((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0))} per night
+                {formatCurrencyCompat(Number(room.base_price ?? room.price ?? 0))} per night
               </p>
 
-              
               <div className="mt-4 space-y-3">
                 <div className="flex space-x-2 flex-wrap gap-2">
                   {room.status === 'available' && (
@@ -3345,8 +2838,7 @@ export default function OccupancyPage() {
                     </>
                   )}
 
-                  
-                  {room.status === 'out-of-order' && (
+                  {room.status === 'out_of_order' && (
                     <div className="text-xs text-red-600 dark:text-red-400 italic">
                       ⚠️ Room unavailable - undergoing major repairs
                     </div>
@@ -3376,7 +2868,6 @@ export default function OccupancyPage() {
                   )}
                 </div>
 
-                
                 {room.status === 'cleaning' && (
                   <div className="space-y-2">
                     <div className="text-xs font-medium flex items-start gap-2 bg-amber-50 dark:bg-amber-900/25 border border-amber-300 dark:border-amber-600 p-3 rounded-lg">
@@ -3409,7 +2900,7 @@ export default function OccupancyPage() {
                     🔧 Under maintenance - Temporary repair needed
                   </div>
                 )}
-                {room.status === 'out-of-order' && (
+                {room.status === 'out_of_order' && (
                   <div className="text-xs text-red-700 dark:text-red-300 font-medium flex items-center gap-1 bg-red-50 dark:bg-red-900/25 p-2 rounded border border-red-200 dark:border-red-700">
                     🚫 OUT OF ORDER - Major repair/renovation required
                     <span className="text-xs text-red-600 dark:text-red-300 ml-2">
@@ -3423,8 +2914,6 @@ export default function OccupancyPage() {
         ))}
       </div>
 
-
-      
       <CheckinDialog
         room={selectedRoom}
         open={checkinDialogOpen}
@@ -3432,21 +2921,19 @@ export default function OccupancyPage() {
         onCheckinComplete={async () => { await fetchRooms(); await fetchCalendarReservations(calendarStartDate); }}
       />
 
-      
       <CheckoutDialog
         room={selectedRoom}
         open={checkoutDialogOpen}
         onOpenChange={setCheckoutDialogOpen}
         onCheckoutComplete={handleCheckoutComplete}
       />
-      
+
       <GuestHistoryDialog
         reservation={selectedHistoryReservation}
         open={historyDialogOpen}
         onOpenChange={setHistoryDialogOpen}
       />
 
-      
       <CalendarBookingDialog
         room={selectedRoom}
         date={calendarSelectedDate}
@@ -3458,7 +2945,6 @@ export default function OccupancyPage() {
         }}
       />
 
-      
       <Dialog
         open={!!cleaningDialogRoom}
         onOpenChange={(open) => {
@@ -3512,7 +2998,7 @@ export default function OccupancyPage() {
                       </div>
                     ) : (
                       housekeepingStaff.map((staff) => (
-                        <SelectItem key={staff.id} value={staff.id}>
+                        <SelectItem key={staff.id} value={String(staff.id)}>
                           {staff.full_name}
                           {staff.role && <span className="text-muted-foreground text-xs ml-2">({staff.role})</span>}
                         </SelectItem>

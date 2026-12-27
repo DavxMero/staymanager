@@ -1,6 +1,8 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { settleStay } from '@/app/occupancy/settlement'
+import { hotelDay, SECURITY_DEPOSIT } from '@/lib/stays'
+import { useCallback, useState, useEffect } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,8 +15,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
 import { Textarea } from "@/components/ui/textarea"
 import { supabase } from "@/lib/supabaseClient"
-import { CalendarIcon, Loader2, User, BedDouble, CreditCard, CheckCircle2, Minus, Plus, Calendar as CalendarIconLucide, Utensils, DollarSign } from "lucide-react"
-import { format } from "date-fns"
+import { CalendarIcon, Loader2, User, BedDouble, CheckCircle2, Minus, Plus, Calendar as CalendarIconLucide, Utensils, DollarSign } from "lucide-react"
+import { differenceInCalendarDays, format, parseISO } from "date-fns"
 import { cn } from "@/lib/utils"
 import { PhoneInput } from "@/components/ui/phone-input"
 
@@ -59,203 +61,60 @@ export function GuestReservationDialog({
   const [notes, setNotes] = useState("")
 
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'qris' | 'transfer' | 'credit-card'>('cash')
-  const [paymentAmount, setPaymentAmount] = useState(0)
-
-  const [totalAmount, setTotalAmount] = useState(0)
-  const [roomTotal, setRoomTotal] = useState(0)
-  const [breakfastTotal, setBreakfastTotal] = useState(0)
-  const [numberOfNights, setNumberOfNights] = useState(0)
+  const [initialPayment, setInitialPayment] = useState<number | null>(null)
 
   const BREAKFAST_RATE = 50000
-  const DEPOSIT_AMOUNT = 100000
+  const DEPOSIT_AMOUNT = SECURITY_DEPOSIT
 
-  useEffect(() => {
-    if (open) {
-      fetchRooms()
-      if (preselectedRoomId) {
-        setSelectedRoom(String(preselectedRoomId))
-      }
-    }
-  }, [open, preselectedRoomId])
+  const room = rooms.find(r => r.id === selectedRoom)
+  const numberOfNights = checkInDate && checkOutDate ? Math.max(0, differenceInCalendarDays(checkOutDate, checkInDate)) : 0
+  const roomTotal = Number(room?.base_price ?? 0) * numberOfNights
+  const breakfastTotal = breakfastIncluded ? breakfastPax * BREAKFAST_RATE * numberOfNights : 0
+  const totalAmount = roomTotal > 0 ? roomTotal + breakfastTotal + DEPOSIT_AMOUNT : 0
+  const paymentAmount = mode === 'walkin' ? totalAmount : initialPayment ?? totalAmount
 
-  useEffect(() => {
-    if (checkInDate && checkOutDate && selectedRoom) {
-      const nights = Math.ceil((checkOutDate.getTime() - checkInDate.getTime()) / (1000 * 60 * 60 * 24))
-      setNumberOfNights(nights)
-
-      const room = rooms.find(r => r.id === selectedRoom)
-      if (room) {
-        const roomCost = room.base_price * nights
-        setRoomTotal(roomCost)
-
-        const breakfastCost = breakfastIncluded ? breakfastPax * BREAKFAST_RATE * nights : 0
-        setBreakfastTotal(breakfastCost)
-
-        const total = roomCost + breakfastCost + DEPOSIT_AMOUNT
-        setTotalAmount(total)
-
-        if (paymentAmount === 0) {
-          setPaymentAmount(total)
-        }
-      }
-    } else {
-      setNumberOfNights(0)
-      setRoomTotal(0)
-      setBreakfastTotal(0)
-      setTotalAmount(0)
-    }
-  }, [checkInDate, checkOutDate, selectedRoom, breakfastIncluded, breakfastPax, rooms])
-
-  const fetchRooms = async () => {
+  const fetchRooms = useCallback(async () => {
     setRoomsLoading(true)
     try {
       const { data, error } = await supabase
         .from('rooms')
         .select('*')
-        .eq('status', 'available')
+        .not('status','in','("maintenance","out_of_order")')
         .order('number')
 
       if (error) throw error
-      setRooms(data || [])
+      setRooms((data || []).filter(room => mode !== 'walkin' || room.status === 'available'))
     } catch (error) {
       console.error('Error fetching rooms:', error)
     } finally {
       setRoomsLoading(false)
     }
-  }
+  }, [mode])
+
+  useEffect(() => {
+    if (open) {
+      fetchRooms()
+      if (mode === 'walkin') setCheckInDate(parseISO(hotelDay()))
+      if (preselectedRoomId) {
+        setSelectedRoom(String(preselectedRoomId))
+      }
+    }
+  }, [open, preselectedRoomId, mode, fetchRooms])
 
   const handleSubmit = async () => {
     setLoading(true)
     try {
-      const finalGuestName = guestName.trim()
-      const finalGuestEmail = guestEmail.trim() || null
-      const finalGuestPhone = guestPhone.trim() || null
-
-      let guestId: number
-
-      const orFilter = [
-        finalGuestEmail ? `email.eq.${finalGuestEmail}` : '',
-        finalGuestPhone ? `phone.eq.${finalGuestPhone}` : '',
-      ].filter(Boolean).join(',')
-
-      let existingGuest = null
-
-      if (orFilter) {
-        const { data, error: guestSearchError } = await supabase
-          .from('guests')
-          .select('id')
-          .or(orFilter)
-          .limit(1)
-
-        if (guestSearchError) {
-          console.error('Error searching for guest:', guestSearchError)
-          throw new Error(`Error searching for guest: ${guestSearchError.message}`)
+      if (!selectedRoom || !checkInDate || !checkOutDate) throw new Error('Select a room and stay dates')
+      const result = await settleStay({
+        action: mode === 'walkin' ? 'walkin' : 'reserve', room: selectedRoom,
+        method: paymentMethod, amount: paymentAmount,
+        booking: {
+          name: guestName, phone: guestPhone, email: guestEmail.trim(),
+          checkIn: format(checkInDate, 'yyyy-MM-dd'), checkOut: format(checkOutDate, 'yyyy-MM-dd'),
+          rate: roomTotal / numberOfNights, adults, children, breakfast: breakfastIncluded ? breakfastPax : 0, notes
         }
-        if (data && data.length > 0) {
-          existingGuest = data[0]
-        }
-      }
-
-      if (existingGuest) {
-        guestId = existingGuest.id
-
-        const { error: guestUpdateError } = await supabase
-          .from('guests')
-          .update({
-            full_name: finalGuestName,
-            email: finalGuestEmail,
-            phone: finalGuestPhone,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', guestId)
-
-        if (guestUpdateError) {
-          console.error('Error updating guest:', guestUpdateError)
-          throw new Error(`Error updating guest: ${guestUpdateError.message}`)
-        }
-      } else {
-        const { data: newGuest, error: guestError } = await supabase
-          .from('guests')
-          .insert({
-            full_name: finalGuestName,
-            email: finalGuestEmail,
-            phone: finalGuestPhone,
-          })
-          .select('id')
-          .single()
-
-        if (guestError) {
-          console.error('Error creating guest:', guestError)
-          throw new Error(`Error creating guest: ${guestError.message}`)
-        }
-        guestId = newGuest.id
-      }
-
-      const bookingId = `BK-${Date.now()}`
-      const reservationData = {
-        booking_id: bookingId,
-        guest_id: guestId,
-        room_id: selectedRoom,
-        guest_name: finalGuestName,
-        guest_phone: finalGuestPhone,
-        guest_email: finalGuestEmail,
-        check_in: checkInDate ? format(checkInDate, 'yyyy-MM-dd') : null,
-        check_out: checkOutDate ? format(checkOutDate, 'yyyy-MM-dd') : null,
-        room_rate: roomTotal / numberOfNights,
-        room_total: roomTotal,
-        total_amount: totalAmount,
-        total_price: totalAmount,
-        guest_count: adults + children,
-        status: mode === 'walkin' ? 'checked-in' : 'confirmed',
-        payment_status: paymentAmount >= totalAmount ? 'paid' : (paymentAmount > 0 ? 'partial' : 'pending'),
-        breakfast_included: breakfastIncluded,
-        breakfast_pax: breakfastPax,
-        breakfast_price: BREAKFAST_RATE,
-        breakfast_total: breakfastTotal,
-        adults,
-        children,
-        actual_check_in: mode === 'walkin' ? new Date().toISOString() : null,
-        notes: notes
-      }
-
-      const { data: reservation, error: reservationError } = await supabase
-        .from('reservations')
-        .insert(reservationData)
-        .select('id')
-        .single()
-
-      if (reservationError) {
-        console.error('Reservation insert error details:', reservationError, reservationData)
-        throw new Error(`Error creating reservation: ${reservationError.message}`)
-      }
-
-      if (paymentAmount > 0) {
-        const { error: paymentError } = await supabase
-          .from('payments')
-          .insert({
-            reservation_id: reservation.id,
-            amount: paymentAmount,
-            payment_method: paymentMethod,
-            payment_date: new Date().toISOString(),
-            transaction_id: `TRX-${Date.now()}-${paymentMethod.toUpperCase()}`
-          })
-
-        if (paymentError) {
-          console.error('Error creating payment:', paymentError)
-          throw new Error(`Error creating payment: ${paymentError.message}`)
-        }
-      }
-
-      const newRoomStatus = mode === 'walkin' ? 'occupied' : 'occupied'
-      const { error: roomUpdateError } = await supabase
-        .from('rooms')
-        .update({ status: newRoomStatus })
-        .eq('id', selectedRoom)
-
-      if (roomUpdateError) {
-        console.error('Error updating room status:', roomUpdateError)
-        throw new Error(`Error updating room status: ${roomUpdateError.message}`)
-      }
+      })
+      if (result.error) throw new Error(result.error)
 
       resetForm()
       onOpenChange(false)
@@ -282,7 +141,7 @@ export function GuestReservationDialog({
     setBreakfastIncluded(false)
     setBreakfastPax(0)
     setPaymentMethod('cash')
-    setPaymentAmount(0)
+    setInitialPayment(null)
     setNotes("")
   }
 
@@ -294,7 +153,8 @@ export function GuestReservationDialog({
     }).format(amount)
   }
 
-  const isValid = guestName && guestPhone && selectedRoom && checkInDate && checkOutDate
+  const isValid = guestName.trim() && guestPhone.trim() && room && numberOfNights > 0 &&
+    totalAmount > 0 && paymentAmount >= 0 && paymentAmount <= totalAmount
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -401,7 +261,11 @@ export function GuestReservationDialog({
                     <Calendar
                       mode="single"
                       selected={checkInDate}
-                      onSelect={setCheckInDate}
+                      onSelect={(date) => {
+                        setCheckInDate(date)
+                        if (!date || (checkOutDate && checkOutDate <= date)) setCheckOutDate(undefined)
+                      }}
+                      disabled={(date) => mode === 'walkin' || format(date, 'yyyy-MM-dd') < hotelDay()}
                       initialFocus
                     />
                   </PopoverContent>
@@ -429,7 +293,7 @@ export function GuestReservationDialog({
                       selected={checkOutDate}
                       onSelect={setCheckOutDate}
                       initialFocus
-                      disabled={(date) => checkInDate ? date <= checkInDate : false}
+                      disabled={(date) => date <= (checkInDate ?? parseISO(hotelDay()))}
                     />
                   </PopoverContent>
                 </Popover>
@@ -556,7 +420,7 @@ export function GuestReservationDialog({
                       <Label>Payment Method</Label>
                       <Select
                         value={paymentMethod}
-                        onValueChange={(value: any) => setPaymentMethod(value)}
+                        onValueChange={(value) => setPaymentMethod(value as typeof paymentMethod)}
                       >
                         <SelectTrigger>
                           <SelectValue />
@@ -570,11 +434,14 @@ export function GuestReservationDialog({
                       </Select>
                     </div>
                     <div className="space-y-2">
-                      <Label>Initial Payment Amount</Label>
+                      <Label>{mode === 'walkin' ? 'Amount due at check-in' : 'Initial payment'}</Label>
                       <Input
                         type="number"
                         value={paymentAmount}
-                        onChange={(e) => setPaymentAmount(parseInt(e.target.value) || 0)}
+                        min={0}
+                        max={totalAmount}
+                        readOnly={mode === 'walkin'}
+                        onChange={(e) => setInitialPayment(Number(e.target.value))}
                       />
                     </div>
                   </div>

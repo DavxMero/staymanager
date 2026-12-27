@@ -21,27 +21,28 @@ const supabase = createClient(supabaseUrl, supabaseServiceKey, {
 
 export async function GET(request: NextRequest) {
   try {
+    const ctx = await getServerUserContext(request)
+    if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!hasPermission(ctx, 'guests', 'occupancy')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const { searchParams } = new URL(request.url)
-    const search = searchParams.get('search')
+    const search = searchParams.get('search')?.replace(/[^\p{L}\p{N} @.+-]/gu, '').trim()
     const status = searchParams.get('status')
     const limit = searchParams.get('limit')
 
     let query = supabase
       .from('guests')
-      .select('*')
+      .select('id,full_name,email,phone,address,nationality,created_at,updated_at')
       .order('created_at', { ascending: false })
 
     if (search) {
-      query = query.or(`name.ilike.%${search}%,email.ilike.%${search}%,phone.ilike.%${search}%`)
+      query = query.or(`full_name.ilike.%${search}%,email.ilike.%${search}%,phone.ilike.%${search}%`)
     }
 
     if (status && status !== 'all') {
-      query = query.eq('status', status)
+      return NextResponse.json({ error: 'Guest status is determined by reservations' }, { status: 400 })
     }
 
-    if (limit) {
-      query = query.limit(parseInt(limit))
-    }
+    query = query.limit(Math.max(1, Math.min(Number.parseInt(limit || '', 10) || 100, 500)))
 
     const { data, error } = await query
 
@@ -74,6 +75,7 @@ export async function POST(request: NextRequest) {
     if (!hasPermission(ctx, 'guests', 'occupancy')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
     const body = await request.json()
+    body.name ??= body.full_name
 
     if (!body.name || !body.email) {
       return NextResponse.json(
@@ -98,15 +100,12 @@ export async function POST(request: NextRequest) {
     const { data, error } = await supabase
       .from('guests')
       .insert([{
-        name: body.name,
+        full_name: body.name,
         email: body.email,
         phone: body.phone || null,
         id_number: body.id_number || null,
         address: body.address || null,
         nationality: body.nationality || null,
-        date_of_birth: body.date_of_birth || null,
-        status: body.status || 'active',
-        notes: body.notes || null,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       }])
@@ -142,6 +141,7 @@ export async function PUT(request: NextRequest) {
     if (!hasPermission(ctx, 'guests', 'occupancy')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
     const body = await request.json()
+    body.name ??= body.full_name
 
     if (!body.id) {
       return NextResponse.json(
@@ -153,15 +153,12 @@ export async function PUT(request: NextRequest) {
     const { data, error } = await supabase
       .from('guests')
       .update({
-        name: body.name,
+        full_name: body.name,
         email: body.email,
         phone: body.phone,
         id_number: body.id_number,
         address: body.address,
         nationality: body.nationality,
-        date_of_birth: body.date_of_birth,
-        status: body.status,
-        notes: body.notes,
         updated_at: new Date().toISOString()
       })
       .eq('id', body.id)
@@ -213,12 +210,13 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    const { data: reservations } = await supabase
+    const { data: reservations, error: lookupError } = await supabase
       .from('reservations')
       .select('id')
       .eq('guest_id', id)
       .in('status', ['pending', 'confirmed', 'checked-in'])
 
+    if (lookupError) throw lookupError
     if (reservations && reservations.length > 0) {
       return NextResponse.json(
         { success: false, error: 'Cannot delete guest with active reservations' },
@@ -226,10 +224,14 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    const { error } = await supabase
+    const { data: removed, error } = await supabase
       .from('guests')
       .delete()
-      .eq('id', id)
+      .eq('id', id).select('id').maybeSingle()
+
+    if (!error && !removed) {
+      return NextResponse.json({ success: false, error: 'Guest not found' }, { status: 404 })
+    }
 
     if (error) {
       console.error('Database error:', error)

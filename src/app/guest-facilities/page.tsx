@@ -1,31 +1,19 @@
 'use client'
 
 import { useState, useEffect } from "react"
-import { motion } from "framer-motion"
 import {
   ConciergeBell,
   Search,
-  Plus,
-  ShoppingCart,
-  User,
-  CheckCircle2,
-  Car,
+  Plus, Car,
   Shirt,
-  Sparkles,
-  Coffee,
-  MoreHorizontal,
-  BedDouble,
+  Sparkles, BedDouble,
   Utensils,
   Pencil,
-  Trash2,
-  Settings,
-  Save,
-  X,
-  Loader2,
+  Trash2, Loader2
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -65,7 +53,7 @@ interface ActiveGuest {
   reservation_id: string
   guest_name: string
   room_number: string
-  guest_id: number
+  guest_id: string
   room_id: string
 }
 
@@ -88,7 +76,7 @@ export default function GuestFacilitiesPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>("all")
 
   const { permissions, roles } = usePermissions()
-  const isGuest = roles.includes('guest')
+  const isGuest = roles.length === 1 && roles.includes('guest')
   const guestReservation = useGuestReservation()
   const canManageServices = !isGuest && (permissions.includes('*') ||
     permissions.includes('operations') ||
@@ -137,10 +125,11 @@ export default function GuestFacilitiesPage() {
           rooms (number)
         `)
         .eq('status', 'checked-in')
+        .returns<{ id: string; guest_name: string; guest_id: string; room_id: string; rooms: { number: string } | null }[]>()
 
       if (guestsError) throw guestsError
 
-      const formattedGuests = guestsData?.map((g: any) => ({
+      const formattedGuests = guestsData?.map((g) => ({
         reservation_id: g.id,
         guest_name: g.guest_name,
         room_number: g.rooms?.number || '?',
@@ -150,7 +139,7 @@ export default function GuestFacilitiesPage() {
 
       setActiveGuests(formattedGuests)
 
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error fetching data:', error)
     } finally {
       setIsLoading(false)
@@ -192,60 +181,22 @@ export default function GuestFacilitiesPage() {
     setIsSubmitting(true)
     try {
 
-      const totalPrice = selectedService.price * quantity
-
-      let serviceType = 'other'
-      const cat = selectedService.category.toLowerCase()
-      if (cat.includes('food') || cat.includes('beverage')) serviceType = 'food-order'
-      else if (cat.includes('clean') || cat.includes('laundry')) serviceType = 'housekeeping'
-      else if (cat.includes('amenit') || cat.includes('bed')) serviceType = 'amenities'
-      else if (cat.includes('room')) serviceType = 'room-service'
-      else if (cat.includes('repair')) serviceType = 'maintenance'
-
-      const { data: requestData, error: requestError } = await supabase
-        .from('guest_facility_requests')
-        .insert({
-          guest_id: finalGuestId,
-          reservation_id: finalReservationId,
-          room_id: finalRoomId,
-          service_type: serviceType,
-          description: `${selectedService.name} (Qty: ${quantity})`,
-          priority: 'medium',
-          status: 'pending',
-          total_cost: totalPrice,
-          notes: notes
+      const response = await fetch('/api/guest-facilities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reservation_id: finalReservationId, guest_id: finalGuestId, room_id: finalRoomId,
+          service_id: selectedService.id, quantity, notes
         })
-        .select()
-        .single()
-
-      if (requestError) throw new Error('Failed to create service request: ' + requestError.message)
-
-      const { error: billingError } = await supabase
-        .from('billing_items')
-        .insert({
-          reservation_id: finalReservationId,
-          guest_id: finalGuestId,
-          item_name: selectedService.name,
-          category: selectedService.category,
-          quantity: quantity,
-          unit_price: selectedService.price,
-          total_price: totalPrice,
-          status: 'pending',
-          notes: `Ref Request #${requestData.id}`,
-          service_date: new Date().toISOString()
-        })
-
-      if (billingError) {
-        console.error('Billing Error:', billingError)
-        toast.warning('Service requested but billing entry could not be added automatically.')
-      }
+      })
+      if (!response.ok) throw new Error((await response.json()).error || 'Order failed')
 
       toast.success(`Order placed for ${selectedService.name}`)
       setIsOrderOpen(false)
 
-    } catch (error: any) {
+    } catch (error) {
       console.error('Order failed:', error)
-      toast.error('Failed to place order', { description: error.message })
+      toast.error('Failed to place order', { description: error instanceof Error ? error.message : 'Please try again.' })
     } finally {
       setIsSubmitting(false)
     }
@@ -286,8 +237,8 @@ export default function GuestFacilitiesPage() {
 
       setServices(services.filter(s => s.id !== id))
       toast.success('Service deleted')
-    } catch (error: any) {
-      toast.error('Failed to delete service', { description: error.message })
+    } catch (error) {
+      toast.error('Failed to delete service', { description: error instanceof Error ? error.message : 'Please try again.' })
     }
   }
 
@@ -333,9 +284,9 @@ export default function GuestFacilitiesPage() {
 
       toast.success(isEditing ? 'Service updated' : 'Service added')
       setIsManageOpen(false)
-    } catch (error: any) {
+    } catch (error) {
       console.error('Save failed:', error)
-      toast.error('Failed to save service', { description: error.message })
+      toast.error('Failed to save service', { description: error instanceof Error ? error.message : 'Please try again.' })
     } finally {
       setIsSubmitting(false)
     }
@@ -419,6 +370,7 @@ export default function GuestFacilitiesPage() {
                   variant="destructive"
                   size="icon"
                   className="h-8 w-8 shadow-sm border"
+                  aria-label="Delete service"
                   onClick={(e) => handleDeleteService(e, service.id)}
                 >
                   <Trash2 className="h-4 w-4" />

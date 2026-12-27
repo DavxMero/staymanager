@@ -1,29 +1,29 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useMemo, useCallback, useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Button } from '@/components/ui/button';
 import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
 } from '@/components/ui/card';
 import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from '@/components/ui/table';
 import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { Shield, Trash2 } from 'lucide-react';
@@ -53,13 +53,9 @@ export default function RolesManagementPage() {
     const [users, setUsers] = useState<UserWithRoles[]>([]);
     const [roles, setRoles] = useState<Role[]>([]);
     const [loading, setLoading] = useState(true);
-    const supabase = createClient();
+    const supabase = useMemo(() => createClient(), []);
 
-    useEffect(() => {
-        fetchData();
-    }, []);
-
-    const fetchData = async () => {
+    const fetchData = useCallback(async () => {
         try {
             const usersResponse = await fetch('/api/users');
             if (!usersResponse.ok) {
@@ -72,7 +68,7 @@ export default function RolesManagementPage() {
                 .select(`
                     user_id,
                     role:roles(*)
-                `);
+                `).returns<{user_id: string; role: Role}[]>();
 
             if (usersError) throw usersError;
 
@@ -84,14 +80,14 @@ export default function RolesManagementPage() {
             if (rolesError) throw rolesError;
 
             const userRolesMap: Record<string, Array<{ role: Role }>> = {};
-            usersData?.forEach((ur: any) => {
+            usersData?.forEach((ur) => {
                 if (!userRolesMap[ur.user_id]) {
                     userRolesMap[ur.user_id] = [];
                 }
                 userRolesMap[ur.user_id].push({ role: ur.role });
             });
 
-            const usersWithRoles = allUsers.map((user: any) => ({
+            const usersWithRoles = allUsers.map((user: User) => ({
                 id: user.id,
                 email: user.email,
                 full_name: user.full_name,
@@ -107,7 +103,11 @@ export default function RolesManagementPage() {
         } finally {
             setLoading(false);
         }
-    };
+    }, [supabase]);
+
+    useEffect(() => {
+        fetchData();
+    }, [fetchData]);
 
     const assignRole = async (userId: string, roleName: string) => {
         try {
@@ -129,8 +129,8 @@ export default function RolesManagementPage() {
             toast.success('Role assigned');
 
             fetchData();
-        } catch (error: any) {
-            toast.error('Failed to assign role', { description: error.message });
+        } catch (error) {
+            toast.error('Failed to assign role', { description: error instanceof Error ? error.message : 'Please try again.' });
         }
     };
 
@@ -147,8 +147,8 @@ export default function RolesManagementPage() {
             toast.success('Role removed');
 
             fetchData();
-        } catch (error: any) {
-            toast.error('Failed to remove role', { description: error.message });
+        } catch (error) {
+            toast.error('Failed to remove role', { description: error instanceof Error ? error.message : 'Please try again.' });
         }
     };
 
@@ -288,8 +288,9 @@ export default function RolesManagementPage() {
                                             {user.user_roles.map(ur => (
                                                 <Button
                                                     key={ur.role.id}
-                                                    variant="ghost"
+                                                    variant="destructive"
                                                     size="icon"
+                                                    aria-label="Remove role"
                                                     onClick={() => removeRole(user.id, ur.role.id)}
                                                     title={`Remove ${ur.role.display_name}`}
                                                 >

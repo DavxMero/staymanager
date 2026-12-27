@@ -13,8 +13,9 @@ import { Building, Mail, Lock, Loader2, Eye, EyeOff, AlertCircle } from 'lucide-
 import { toast } from 'sonner';
 
 
-function friendlyAuthError(error: any): string {
-    const msg = String(error?.message || '').toLowerCase();
+function friendlyAuthError(error: unknown): string {
+    const message = error instanceof Error ? error.message : '';
+    const msg = message.toLowerCase();
     if (msg.includes('invalid login credentials') || msg.includes('invalid email or password')) {
         return 'The email or password you entered is incorrect. Please try again.';
     }
@@ -30,7 +31,7 @@ function friendlyAuthError(error: any): string {
     if (msg.includes('network') || msg.includes('fetch') || msg.includes('failed to fetch')) {
         return 'Connection failed. Please check your internet connection and try again.';
     }
-    return error?.message || 'An error occurred while signing in. Please try again.';
+    return message || 'An error occurred while signing in. Please try again.';
 }
 
 
@@ -94,9 +95,9 @@ export default function LoginPage() {
                     .select(`
                         role:roles(name)
                     `)
-                    .eq('user_id', data.user.id);
+                    .eq('user_id', data.user.id).returns<{ role: { name: string } }[]>();
 
-                const hasGuestRole = userRoles?.some((ur: any) => ur.role.name === 'guest');
+                const hasGuestRole = userRoles?.some((ur) => ur.role.name === 'guest');
 
                 toast.success('Signed in successfully! Redirecting...');
 
@@ -106,7 +107,7 @@ export default function LoginPage() {
                     window.location.href = '/dashboard';
                 }
             }
-        } catch (error: any) {
+        } catch (error) {
             const friendlyMsg = friendlyAuthError(error);
             setErrorMessage(friendlyMsg);
             toast.error(friendlyMsg);
@@ -156,7 +157,7 @@ export default function LoginPage() {
                                         },
                                     });
                                     if (error) throw error;
-                                } catch (error: any) {
+                                } catch (error) {
                                     const friendlyMsg = friendlyAuthError(error);
                                     setErrorMessage(friendlyMsg);
                                     toast.error(friendlyMsg);
@@ -268,7 +269,7 @@ export default function LoginPage() {
                         </Button>
 
                         <div className="text-center text-sm text-muted-foreground">
-                            Don't have an account?{' '}
+                            Don&apos;t have an account?{' '}
                             <Link
                                 href="/signup"
                                 className="font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"

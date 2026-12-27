@@ -1,5 +1,6 @@
 "use client"
 
+import Image from 'next/image'
 import * as React from "react"
 import {
   Bot,
@@ -29,7 +30,7 @@ import {
   SidebarRail,
 } from "@/components/ui/sidebar"
 import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import { ModeToggle } from "@/components/mode-toggle"
 import { usePermissions, hasPermission } from "@/lib/hooks/usePermissions"
 import { useBranding } from "@/lib/hooks/useBranding"
@@ -46,7 +47,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Badge } from "@/components/ui/badge"
-import Image from "next/image"
 
 const PERMISSION_MAP: Record<string, string> = {
   'Rooms': 'rooms',
@@ -121,17 +121,14 @@ const items = [
 
 export function AppSidebar() {
   const pathname = usePathname()
-  const router = useRouter()
-  const [mounted, setMounted] = React.useState(false)
-  const [user, setUser] = React.useState<any>(null)
+  const [user, setUser] = React.useState<import('@supabase/supabase-js').User | null>(null)
   const [userRoles, setUserRoles] = React.useState<string[]>([])
   const [isGuestCheckedIn, setIsGuestCheckedIn] = React.useState(false)
-  const { permissions, loading, roles } = usePermissions()
+  const { permissions, loading } = usePermissions()
   const { branding } = useBranding()
   const supabase = createClient()
 
   React.useEffect(() => {
-    setMounted(true)
 
     const fetchUser = async () => {
       const { data: { user } } = await supabase.auth.getUser()
@@ -142,11 +139,12 @@ export function AppSidebar() {
           .from('user_roles')
           .select('role:roles(name, display_name)')
           .eq('user_id', user.id)
+          .returns<{ role: { name: string; display_name: string } }[]>()
 
         if (userRolesData) {
-          setUserRoles(userRolesData.map((ur: any) => ur.role.display_name))
+          setUserRoles(userRolesData.map((ur) => ur.role.display_name))
 
-          const isGuestOnly = userRolesData.length === 1 && (userRolesData[0]?.role as any)?.name === 'guest'
+          const isGuestOnly = userRolesData.length === 1 && userRolesData[0]?.role?.name === 'guest'
           if (isGuestOnly) {
             const { data: guestData } = await supabase
               .from('guests')
@@ -212,7 +210,7 @@ export function AppSidebar() {
         <div className="flex items-center gap-3 py-3 text-2xl font-bold">
           {branding.brandLogoUrl ? (
 
-            <img
+            <Image unoptimized width={40} height={40}
               src={branding.brandLogoUrl}
               alt={branding.brandName}
               className="size-10 object-contain"

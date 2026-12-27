@@ -32,7 +32,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   const { data: billingItems } = await supabase
     .from('billing_items')
     .select('*')
-    .eq('reservation_id', invoice.reservation_id)
+    .eq('invoice_id', invoice.id)
     .order('created_at', { ascending: false })
 
   return (

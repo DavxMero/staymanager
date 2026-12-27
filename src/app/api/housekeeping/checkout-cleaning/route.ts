@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabaseClient'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
 export async function POST(request: NextRequest) {
   try {
@@ -79,8 +78,7 @@ export async function GET(request: NextRequest) {
         status,
         priority,
         estimated_duration,
-        scheduled_at,
-        due_date,
+        started_at,
         created_at,
         completed_at,
         assigned_to,

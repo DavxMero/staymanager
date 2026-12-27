@@ -4,9 +4,9 @@ import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 
 export interface GuestReservationState {
-  reservation_id: number | null;
-  guest_id: number | null;
-  room_id: number | null;
+  reservation_id: string | null;
+  guest_id: string | null;
+  room_id: string | null;
   room_number: string | null;
   check_in: string | null;
   check_out: string | null;
@@ -69,7 +69,7 @@ export function useGuestReservation(): GuestReservationState {
           .eq('status', 'checked-in')
           .order('created_at', { ascending: false })
           .limit(1)
-          .single();
+          .single<{ id: string; guest_id: string; room_id: string; check_in: string; check_out: string; rooms: { number: string } | null }>();
 
         if (reservationError || !reservationData) {
           if (isMounted) {
@@ -87,20 +87,20 @@ export function useGuestReservation(): GuestReservationState {
             reservation_id: reservationData.id,
             guest_id: reservationData.guest_id,
             room_id: reservationData.room_id,
-            room_number: (reservationData.rooms as any)?.number || 'Unknown',
+            room_number: reservationData.rooms?.number || 'Unknown',
             check_in: reservationData.check_in,
             check_out: reservationData.check_out,
             loading: false,
             error: null,
           });
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error('Error fetching guest reservation:', err);
         if (isMounted) {
           setState(prev => ({
             ...prev,
             loading: false,
-            error: err.message,
+            error: err instanceof Error ? err.message : 'Failed to load guest reservation',
           }));
         }
       }

@@ -21,7 +21,7 @@ interface BookingDetails {
 
 interface BookingConfirmationProps {
     booking: BookingDetails;
-    onConfirm: (guest: { guestName: string; guestEmail: string; guestPhone: string }) => void;
+    onConfirm: (guest: { guestName: string; guestEmail: string; guestPhone: string; adults: number; children: number; breakfastIncluded: boolean }) => void;
     onCancel: () => void;
 }
 
@@ -31,11 +31,14 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
     const [guestEmail, setGuestEmail] = useState(booking.guestEmail);
     
     const [guestPhone, setGuestPhone] = useState('');
+    const [adults, setAdults] = useState(1);
+    const [children, setChildren] = useState(0);
+    const [breakfastIncluded, setBreakfastIncluded] = useState(false);
 
     const nameValid = guestName.trim().length >= 3;
     const emailValid = /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(guestEmail.trim());
     const phoneValid = guestPhone.replace(/\D/g, '').length >= 8;
-    const formValid = nameValid && emailValid && phoneValid;
+    const formValid = nameValid && emailValid && phoneValid && Number.isInteger(adults) && adults >= 1 && Number.isInteger(children) && children >= 0;
 
     
     
@@ -63,7 +66,7 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
         if (!formValid) return;
         setIsSubmitting(true);
         await new Promise(resolve => setTimeout(resolve, 1500));
-        onConfirm({ guestName: guestName.trim(), guestEmail: guestEmail.trim(), guestPhone: guestPhone.trim() });
+        onConfirm({ guestName: guestName.trim(), guestEmail: guestEmail.trim(), guestPhone: guestPhone.trim(), adults, children, breakfastIncluded });
     };
 
     return (
@@ -81,7 +84,7 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                     exit={{ scale: 0.9, opacity: 0 }}
                     transition={{ type: "spring", duration: 0.3 }}
                     onClick={(e) => e.stopPropagation()}
-                    className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-md w-full overflow-hidden"
+                    className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto"
                 >
                     
                     <div className="bg-blue-600 dark:bg-blue-700 p-6 text-white">
@@ -141,7 +144,8 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                                     <span className="text-gray-600 dark:text-gray-400">Check-out:</span>
                                     <span className="font-medium text-gray-900 dark:text-white">{booking.checkOut}</span>
                                 </div>
-                            </div>
+                    <div className="flex justify-between"><span>Estimated room subtotal</span><span>{formatPrice(booking.room.base_price * ((Date.parse(booking.checkOut) - Date.parse(booking.checkIn)) / 86400000))}</span></div>
+                                                </div>
                         </div>
 
                         
@@ -153,7 +157,7 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                                 Verify Your Details
                             </h3>
                             <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                                Enter the details of the staying guest. You can book on someone else's behalf.
+                                Enter the details of the staying guest. You can book on behalf of someone else.
                             </p>
                             <div className="space-y-3 text-sm">
                                 <div>
@@ -187,20 +191,23 @@ export function BookingConfirmation({ booking, onConfirm, onCancel }: BookingCon
                                     )}
                                 </div>
                                 <div>
-                                    <label htmlFor="bc-guest-email" className="block text-gray-600 dark:text-gray-400 mb-1">Email</label>
+                                    <label htmlFor="bc-guest-email" className="block text-gray-600 dark:text-gray-400 mb-1">Account Email</label>
                                     <input
                                         id="bc-guest-email"
-                                        type="email"
+                                        type="email" readOnly
                                         value={guestEmail}
                                         onChange={(e) => setGuestEmail(e.target.value)}
                                         disabled={isSubmitting}
                                         className={`w-full px-3 py-2 rounded-lg border bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 ${showEmailError ? 'border-red-400 dark:border-red-500' : 'border-gray-300 dark:border-gray-600'}`}
                                         placeholder="email@example.com"
                                     />
-                                    {showEmailError && (
+                    <p className="mt-1 text-xs text-gray-500">Reservations are linked to your signed-in account.</p>
+                                                        {showEmailError && (
                                         <p className="mt-1 text-xs text-red-500">Invalid email format.</p>
                                     )}
                                 </div>
+                                <div className="grid grid-cols-2 gap-3"><label>Adults<input type="number" min="1" step="1" value={adults} onChange={(e) => setAdults(e.target.value === '' ? 0 : Number(e.target.value))} disabled={isSubmitting} className="w-full rounded-lg border px-3 py-2 text-gray-900" /></label><label>Children<input type="number" min="0" step="1" value={children} onChange={(e) => setChildren(e.target.value === '' ? 0 : Number(e.target.value))} disabled={isSubmitting} className="w-full rounded-lg border px-3 py-2 text-gray-900" /></label></div>
+                                <label className="flex items-center gap-2"><input type="checkbox" checked={breakfastIncluded} onChange={(e) => setBreakfastIncluded(e.target.checked)} disabled={isSubmitting} /> Breakfast for all guests (Rp50,000 per guest per night)</label>
                                 <button
                                     type="button"
                                     onClick={fillFromAccount}

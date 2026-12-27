@@ -1,23 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
 
-if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('Missing Supabase credentials for custom room types API:', { 
-    url: !!supabaseUrl, 
-    serviceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  })
-}
-
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
+function roomTypeFields(body: Record<string, unknown>) {
+  const capacity = body.max_occupancy ?? body.capacity ?? body.max_adults
+  const size = body.room_size ?? body.size_sqm
+  return {
+    name: typeof body.name === 'string' ? body.name.trim() : undefined,
+    description: body.description, base_price: body.base_price,
+    max_occupancy: capacity === undefined ? undefined : Number(capacity),
+    room_size: size === '' ? null : size,
+    amenities: body.amenities, features: body.features, images: body.images ?? body.default_images,
+    color_theme: body.color_theme, is_active: body.is_active, updated_at: new Date().toISOString()
   }
-})
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,7 +23,6 @@ export async function GET(request: NextRequest) {
     let query = supabase
       .from('custom_room_types')
       .select('*')
-      .order('sort_order', { ascending: true })
       .order('name', { ascending: true })
 
     if (!includeInactive) {
@@ -41,12 +36,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    const processedData = data?.map(roomType => ({
-      ...roomType,
-      amenities: Array.isArray(roomType.amenities) ? roomType.amenities : JSON.parse(roomType.amenities || '[]'),
-      features: Array.isArray(roomType.features) ? roomType.features : JSON.parse(roomType.features || '[]'),
-      default_images: Array.isArray(roomType.default_images) ? roomType.default_images : JSON.parse(roomType.default_images || '[]'),
-    })) || []
+    const processedData = data ?? []
 
     return NextResponse.json({ 
       success: true, 
@@ -66,32 +56,10 @@ export async function POST(request: NextRequest) {
     if (!hasPermission(ctx, 'rooms', 'settings')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
     const body = await request.json()
-    const {
-      name,
-      description,
-      base_price,
-      capacity,
-      max_adults,
-      max_children,
-      size_sqm,
-      amenities = [],
-      features = [],
-      default_images = [],
-      color_theme,
-      is_active = true,
-      sort_order
-    } = body
-
-    if (!name || !base_price || !capacity || !max_adults) {
-      return NextResponse.json({ 
-        error: 'Missing required fields: name, base_price, capacity, max_adults' 
-      }, { status: 400 })
-    }
-
-    if (base_price <= 0 || capacity <= 0 || max_adults <= 0) {
-      return NextResponse.json({ 
-        error: 'Price, capacity, and max_adults must be greater than 0' 
-      }, { status: 400 })
+    const roomTypeData = roomTypeFields(body)
+    const { name, base_price, max_occupancy } = roomTypeData
+    if (!name || !base_price || !(Number(base_price) > 0) || !Number.isInteger(max_occupancy) || Number(max_occupancy) < 1) {
+      return NextResponse.json({ error: 'Enter a name, positive rate and guest capacity' }, { status: 400 })
     }
 
     const { data: existingTypes, error: checkError } = await supabase
@@ -111,24 +79,6 @@ export async function POST(request: NextRequest) {
       }, { status: 400 })
     }
 
-    const roomTypeData = {
-      name,
-      description,
-      base_price: parseFloat(base_price),
-      capacity: parseInt(capacity),
-      max_adults: parseInt(max_adults),
-      max_children: max_children ? parseInt(max_children) : 0,
-      size_sqm: size_sqm ? parseFloat(size_sqm) : null,
-      amenities: JSON.stringify(amenities),
-      features: JSON.stringify(features),
-      default_images: JSON.stringify(default_images),
-      color_theme,
-      is_active,
-      sort_order: sort_order ? parseInt(sort_order) : null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    }
-
     const { data, error } = await supabase
       .from('custom_room_types')
       .insert([roomTypeData])
@@ -139,12 +89,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    const processedData = data?.[0] ? {
-      ...data[0],
-      amenities: JSON.parse(data[0].amenities || '[]'),
-      features: JSON.parse(data[0].features || '[]'),
-      default_images: JSON.parse(data[0].default_images || '[]'),
-    } : null
+    const processedData = data?.[0] ?? null
 
     return NextResponse.json({ 
       success: true, 
@@ -185,21 +130,9 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Room type not found' }, { status: 404 })
     }
 
-    if (updateData.amenities && Array.isArray(updateData.amenities)) {
-      updateData.amenities = JSON.stringify(updateData.amenities)
-    }
-    if (updateData.features && Array.isArray(updateData.features)) {
-      updateData.features = JSON.stringify(updateData.features)
-    }
-    if (updateData.default_images && Array.isArray(updateData.default_images)) {
-      updateData.default_images = JSON.stringify(updateData.default_images)
-    }
-
-    updateData.updated_at = new Date().toISOString()
-
     const { data, error } = await supabase
       .from('custom_room_types')
-      .update(updateData)
+      .update(roomTypeFields(updateData))
       .eq('id', id)
       .select()
 
@@ -212,12 +145,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Room type not found' }, { status: 404 })
     }
 
-    const processedData = {
-      ...data[0],
-      amenities: JSON.parse(data[0].amenities || '[]'),
-      features: JSON.parse(data[0].features || '[]'),
-      default_images: JSON.parse(data[0].default_images || '[]'),
-    }
+    const processedData = data[0]
 
     return NextResponse.json({ 
       success: true, 
@@ -243,10 +171,12 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Room type ID is required' }, { status: 400 })
     }
 
+    const { data: type } = await supabase.from('custom_room_types').select('name').eq('id', id).maybeSingle()
+    if (!type) return NextResponse.json({ error: 'Room type not found' }, { status: 404 })
     const { data: roomsUsingType, error: roomsError } = await supabase
       .from('rooms')
       .select('id')
-      .eq('custom_type_id', id)
+      .eq('type', type.name)
       .limit(1)
 
     if (roomsError) {

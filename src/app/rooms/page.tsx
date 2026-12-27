@@ -1,5 +1,7 @@
 'use client'
 
+import Image from 'next/image'
+import { getRoomStaff } from './staff'
 import { useState, useEffect, useCallback } from "react"
 import { motion } from "framer-motion"
 import { Button } from "@/components/ui/button"
@@ -57,7 +59,7 @@ import { id as localeId } from "date-fns/locale"
 interface HousekeepingTask {
   id: number
   created_at: string
-  room_id: number
+  room_id: string
   room_number: string
   staff_id?: number
   assigned_to: string
@@ -68,10 +70,7 @@ interface HousekeepingTask {
   description?: string
   notes?: string
   completed_at?: string
-  scheduled_at?: string
-  due_date?: string
   estimated_duration: number
-  actual_duration?: number
 }
 
 interface StaffMember {
@@ -91,7 +90,7 @@ const statusVariants: Record<string, string> = {
   reserved: "bg-purple-100 text-purple-800",
   cleaning: "bg-yellow-100 text-yellow-800",
   maintenance: "bg-blue-100 text-blue-800",
-  'out-of-order': "bg-gray-100 text-gray-800",
+  'out_of_order': "bg-gray-100 text-gray-800",
 }
 
 export default function RoomsPage() {
@@ -99,6 +98,7 @@ export default function RoomsPage() {
   const [filteredRooms, setFilteredRooms] = useState<Room[]>([])
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [currentRoom, setCurrentRoom] = useState<Room | null>(null)
+  const [roomFloor, setRoomFloor] = useState("")
   const [roomNumber, setRoomNumber] = useState("")
   const [roomType, setRoomType] = useState("")
   const [roomPrice, setRoomPrice] = useState("")
@@ -115,7 +115,6 @@ export default function RoomsPage() {
   const [error, setError] = useState<string | null>(null)
   const [roomToDelete, setRoomToDelete] = useState<Room | null>(null)
 
-  const [customRoomTypes, setCustomRoomTypes] = useState<string[]>([])
   const [typeImagesByName, setTypeImagesByName] = useState<Record<string, string[]>>({})
   const [typeMetaByName, setTypeMetaByName] = useState<Record<string, {
     amenities: string[];
@@ -148,7 +147,7 @@ export default function RoomsPage() {
   const [priorityFilter, setPriorityFilter] = useState<string>('all')
   const [searchTerm, setSearchTerm] = useState<string>('')
 
-  const [taskRoomId, setTaskRoomId] = useState<number | null>(null)
+  const [taskRoomId, setTaskRoomId] = useState<string | null>(null)
   const [assignedTo, setAssignedTo] = useState<string>('')
   const [taskStatus, setTaskStatus] = useState<'pending' | 'assigned' | 'in-progress' | 'completed' | 'cancelled' | 'failed'>('pending')
   const [priority, setPriority] = useState<'low' | 'medium' | 'high' | 'urgent' | 'critical'>('medium')
@@ -189,32 +188,7 @@ export default function RoomsPage() {
         throw roomsError
       }
 
-      console.log('Rooms data fetched:', roomsData)
-
-      const { data: reservationsData, error: reservationsError } = await supabase
-        .from('reservations')
-        .select('room_id, status')
-        .in('status', ['confirmed', 'checked-in'])
-
-      if (reservationsError) {
-        console.error('Reservations fetch error:', reservationsError)
-        if (reservationsError.message?.includes('row-level security')) {
-          throw new Error('Permission denied: You do not have permission to view reservations.')
-        }
-        throw reservationsError
-      }
-
-      const occupiedRoomIds = new Set(
-        reservationsData.map(reservation => reservation.room_id)
-      )
-
-      const updatedRooms = roomsData.map(room => {
-        if (occupiedRoomIds.has(room.id)) {
-          return { ...room, status: 'occupied' }
-        }
-        return room
-      })
-
+      const updatedRooms = roomsData
       setRooms(transformRoomsQuery(updatedRooms))
     } catch (err) {
       console.error('Error fetching rooms:', err)
@@ -232,7 +206,7 @@ export default function RoomsPage() {
     }
   }
 
-  const fetchTypeImages = async () => {
+  const fetchTypeImages = useCallback(async () => {
     try {
       const { data, error } = await supabase
         .from('custom_room_types')
@@ -267,41 +241,16 @@ export default function RoomsPage() {
     } catch (err) {
       console.error('Error fetching custom_room_types:', err)
     }
-  }
-
-  useEffect(() => {
-    const fetchAllData = async () => {
-      await fetchRooms()
-      await fetchHousekeepingData()
-      await fetchTypeImages()
-      loadCustomRoomTypes()
-    }
-    fetchAllData()
   }, [])
 
   useEffect(() => {
     applyFilters()
   }, [applyFilters])
 
-  const loadCustomRoomTypes = () => {
-    try {
-      const savedTypes = localStorage.getItem('customRoomTypes')
-      if (savedTypes) {
-        const types = JSON.parse(savedTypes)
-        setCustomRoomTypes(types)
-      }
-    } catch (error) {
-      console.error('Error loading custom room types:', error)
-    }
-  }
-
-  const saveCustomRoomTypes = (types: string[]) => {
-    try {
-      localStorage.setItem('customRoomTypes', JSON.stringify(types))
-      setCustomRoomTypes(types)
-    } catch (error) {
-      console.error('Error saving custom room types:', error)
-    }
+  const selectRoomType = (name: string) => {
+    setRoomType(name)
+    setRoomAmenities([...(typeMetaByName[name]?.amenities || [])])
+    setRoomBedConfig(typeMetaByName[name]?.bed_configuration || '')
   }
 
   const handleAddCustomRoomType = () => {
@@ -317,9 +266,11 @@ export default function RoomsPage() {
       return
     }
 
-    const updatedTypes = [...customRoomTypes, trimmedType]
-    saveCustomRoomTypes(updatedTypes)
-    setRoomType(trimmedType)
+    if (trimmedType.length > 50) {
+      toast.error('Use at most 50 characters for a room type.')
+      return
+    }
+    selectRoomType(trimmedType)
     setNewCustomType('')
     setIsAddingCustomType(false)
     setError(null)
@@ -329,224 +280,11 @@ export default function RoomsPage() {
     return ['Standard', 'Deluxe', 'Suite', 'Presidential']
   }
 
+  const customRoomTypes = [...new Set([...Object.keys(typeMetaByName), roomType])]
+    .filter(name => name && !getDefaultRoomTypes().includes(name))
+
   const getAllRoomTypes = () => {
     return [...getDefaultRoomTypes(), ...customRoomTypes]
-  }
-
-  const handleRoomCheckout = async (roomId: string, roomNumber: string) => {
-    if (!confirm(`Confirm checkout for Room ${roomNumber}?`)) return false
-
-    try {
-      const { data: reservations, error: findError } = await supabase
-        .from('reservations')
-        .select('id')
-        .eq('room_id', roomId)
-        .in('status', ['confirmed', 'checked-in'])
-        .limit(1)
-
-      if (findError) throw findError
-
-      if (reservations && reservations.length > 0) {
-        const { error: updateError } = await supabase
-          .from('reservations')
-          .update({
-            status: 'completed',
-            actual_check_out: new Date().toISOString()
-          })
-          .eq('id', reservations[0].id)
-
-        if (updateError) throw updateError
-      }
-
-      const { error: roomError } = await supabase
-        .from('rooms')
-        .update({ status: 'cleaning' })
-        .eq('id', roomId)
-
-      if (roomError) throw roomError
-
-      console.log(`Room ${roomNumber} checked out successfully`)
-      toast.success(`Room ${roomNumber} checked out`)
-      await fetchRooms()
-      await fetchHousekeepingData()
-      return true
-    } catch (err) {
-      console.error('Error during checkout:', err)
-      setError('Failed to checkout: ' + (err as Error).message)
-      toast.error('Checkout failed', { description: (err as Error).message })
-      return false
-    }
-  }
-
-  const handleRoomCheckin = async (roomId: string, roomNumber: string) => {
-    try {
-      const { data: roomData, error: roomStatusError } = await supabase
-        .from('rooms')
-        .select('status')
-        .eq('id', roomId)
-        .single()
-
-      if (roomStatusError) throw roomStatusError
-
-      if (roomData.status === 'maintenance' || roomData.status === 'out-of-order') {
-        setError(`Cannot check-in Room ${roomNumber}: Room is under maintenance or out of order`)
-        return false
-      }
-
-      const { data: reservations, error: findError } = await supabase
-        .from('reservations')
-        .select('id, guest_name, check_in_date')
-        .eq('room_id', roomId)
-        .in('status', ['confirmed'])
-        .order('check_in_date', { ascending: true })
-        .limit(1)
-
-      if (findError) throw findError
-
-      if (!reservations || reservations.length === 0) {
-        setError(`No confirmed reservation found for Room ${roomNumber}`)
-        return false
-      }
-
-      const reservation = reservations[0]
-
-      if (!confirm(`Confirm check-in for ${reservation.guest_name} in Room ${roomNumber}?`)) {
-        return false
-      }
-
-      const { error: updateError } = await supabase
-        .from('reservations')
-        .update({
-          status: 'checked-in',
-          actual_check_in: new Date().toISOString()
-        })
-        .eq('id', reservation.id)
-
-      if (updateError) throw updateError
-
-      const { error: roomError } = await supabase
-        .from('rooms')
-        .update({ status: 'occupied' })
-        .eq('id', roomId)
-
-      if (roomError) throw roomError
-
-      console.log(`Room ${roomNumber} checked in successfully`)
-      toast.success(`Room ${roomNumber} checked in`)
-      await fetchRooms()
-      await fetchHousekeepingData()
-      return true
-    } catch (err) {
-      console.error('Error during checkin:', err)
-      setError('Failed to checkin: ' + (err as Error).message)
-      toast.error('Check-in failed', { description: (err as Error).message })
-      return false
-    }
-  }
-
-  const handleRoomBooking = async (roomId: string, roomNumber: string, roomPrice: number) => {
-    try {
-      const { data: roomData, error: roomStatusError } = await supabase
-        .from('rooms')
-        .select('status')
-        .eq('id', roomId)
-        .single()
-
-      if (roomStatusError) throw roomStatusError
-
-      if (roomData.status === 'maintenance' || roomData.status === 'out-of-order') {
-        setError(`Cannot book Room ${roomNumber}: Room is under maintenance or out of order`)
-        return false
-      }
-
-      const guestName = prompt('Enter guest name for booking:')
-      if (!guestName) return false
-
-      const guestPhone = prompt('Enter guest phone number:')
-      if (!guestPhone) return false
-
-      const nights = prompt('Number of nights:', '1')
-      const numberOfNights = parseInt(nights || '1')
-      if (numberOfNights < 1) {
-        setError('Number of nights must be at least 1')
-        return false
-      }
-
-      const checkinDate = new Date()
-      const checkoutDate = new Date(checkinDate)
-      checkoutDate.setDate(checkoutDate.getDate() + numberOfNights)
-
-      let guestId: number | null = null
-
-      let query = supabase.from('guests').select('id')
-      if (guestPhone) {
-        query = query.eq('phone', guestPhone)
-      } else {
-        query = query.eq('name', guestName)
-      }
-
-      const { data: existingGuests } = await query.limit(1)
-
-      if (existingGuests && existingGuests.length > 0) {
-        guestId = existingGuests[0].id
-      } else {
-        const { data: newGuest, error: createGuestError } = await supabase
-          .from('guests')
-          .insert({
-            name: guestName,
-            phone: guestPhone,
-            identification_type: 'KTP',
-            identification_number: '-',
-            nationality: 'Indonesia'
-          })
-          .select('id')
-          .single()
-
-        if (!createGuestError) {
-          guestId = newGuest.id
-        }
-      }
-
-      const { data: reservation, error: reservationError } = await supabase
-        .from('reservations')
-        .insert({
-          room_id: roomId,
-          guest_id: guestId,
-          guest_name: guestName,
-          guest_phone: guestPhone,
-          check_in_date: checkinDate.toISOString(),
-          check_out_date: checkoutDate.toISOString(),
-          room_rate: roomPrice,
-          room_total: roomPrice * numberOfNights,
-          total_amount: roomPrice * numberOfNights,
-          status: 'confirmed',
-          payment_status: 'pending',
-          adults: 1,
-          children: 0
-        })
-        .select()
-        .single()
-
-      if (reservationError) throw reservationError
-
-      const { error: roomError } = await supabase
-        .from('rooms')
-        .update({ status: 'reserved' })
-        .eq('id', roomId)
-
-      if (roomError) throw roomError
-
-      alert(`Booking confirmed!\n\nGuest: ${guestName}\nRoom: ${roomNumber}\nNights: ${numberOfNights}\nTotal: ${formatCurrencyCompat(roomPrice * numberOfNights)}`)
-
-      console.log(`Room ${roomNumber} booked successfully for ${guestName}`)
-      await fetchRooms()
-      await fetchHousekeepingData()
-      return true
-    } catch (err) {
-      console.error('Error during booking:', err)
-      setError('Failed to create booking: ' + (err as Error).message)
-      return false
-    }
   }
 
   const handleMaintenanceComplete = async (roomId: string, roomNumber: string) => {
@@ -556,11 +294,10 @@ export default function RoomsPage() {
       const { error } = await supabase
         .from('rooms')
         .update({ status: 'available' })
-        .eq('id', roomId)
+        .eq('id', roomId).eq('status', 'maintenance').select('id').single()
 
       if (error) throw error
 
-      console.log(`Room ${roomNumber} maintenance completed`)
       toast.success(`Room ${roomNumber} marked as available`)
       await fetchRooms()
       await fetchHousekeepingData()
@@ -575,6 +312,7 @@ export default function RoomsPage() {
 
   const handleAddRoom = () => {
     setCurrentRoom(null)
+    setRoomFloor("")
     setRoomNumber("")
     setRoomType("")
     setRoomPrice("")
@@ -592,9 +330,10 @@ export default function RoomsPage() {
 
   const handleEditRoom = (room: Room) => {
     setCurrentRoom(room)
+    setRoomFloor(String(room.floor ?? ""))
     setRoomNumber(room.number)
     setRoomType(room.type)
-    setRoomPrice((((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0).toString())
+    setRoomPrice(Number(room.base_price ?? room.price ?? 0).toString())
     setRoomStatus(room.status || "available")
     setRoomImageUrl(room.image_url || "")
 
@@ -656,50 +395,37 @@ export default function RoomsPage() {
   }
 
   const handleSaveRoom = async () => {
+    if (isSaving) return
+    const price = Number(roomPrice)
+    const floor = Number(roomFloor)
+    if (!roomNumber.trim() || !roomType.trim() || !Number.isFinite(price) || price <= 0 ||
+        !roomFloor.trim() || !Number.isSafeInteger(floor)) {
+      toast.error('Enter a room number, room type, whole floor number and a positive rate.')
+      return
+    }
     setIsSaving(true)
     try {
-      if (currentRoom) {
-        const { data, error } = await supabase
-          .from('rooms')
-          .update({
-            number: roomNumber,
-            type: roomType,
-            base_price: parseFloat(roomPrice),
-            floor: roomNumber ? parseInt(roomNumber.charAt(0)) : null,
-            status: roomStatus,
-            image_url: roomImages[0] || roomImageUrl || null,
-            images: roomImages,
-          })
-          .eq('id', currentRoom.id)
-          .select()
-
-        if (error) {
-          console.error('Update room error:', error)
-          throw error
-        }
-
-        console.log('Room updated:', data)
-      } else {
-        const { data, error } = await supabase
-          .from('rooms')
-          .insert({
-            number: roomNumber,
-            type: roomType,
-            base_price: parseFloat(roomPrice),
-            floor: roomNumber ? parseInt(roomNumber.charAt(0)) : null,
-            status: roomStatus,
-            image_url: roomImages[0] || roomImageUrl || null,
-            images: roomImages,
-          })
-          .select()
-
-        if (error) {
-          console.error('Insert room error:', error)
-          throw error
-        }
-
-        console.log('Room inserted:', data)
+      const values = {
+        number: roomNumber.trim(),
+        type: roomType.trim(),
+        base_price: price,
+        floor,
+        status: roomStatus,
+        image_url: roomImages[0] || roomImageUrl || null,
+        images: roomImages,
       }
+      // The room type is a foreign key, even for defaults on a new installation.
+      if (!typeMetaByName[values.type]) {
+        const { error: typeError } = await supabase.from('custom_room_types')
+          .upsert({ name: values.type, base_price: price }, { onConflict: 'name', ignoreDuplicates: true })
+        if (typeError) throw typeError
+      }
+      const query = currentRoom
+        ? supabase.from('rooms').update(values).eq('id', currentRoom.id).eq('status', currentRoom.status)
+        : supabase.from('rooms').insert(values)
+      const { data, error } = await query.select('id').maybeSingle()
+      if (error) throw error
+      if (!data) throw new Error('Room status or access changed. Refresh the room list and try again.')
 
       if (roomType) {
         const meta = typeMetaByName[roomType]
@@ -712,8 +438,8 @@ export default function RoomsPage() {
               amenities: roomAmenities,
               bed_configuration: roomBedConfig || null,
             })
-            .eq('name', roomType)
-          if (ctErr) console.error('Update custom_room_types error:', ctErr)
+            .eq('name', roomType).select('name').single()
+          if (ctErr) toast.warning('Room saved, but amenities and bed configuration were not updated.')
         }
       }
 
@@ -747,7 +473,7 @@ export default function RoomsPage() {
       const { error } = await supabase
         .from('rooms')
         .delete()
-        .eq('id', roomId)
+        .eq('id', roomId).select('id').single()
 
       if (error) {
         console.error('Delete room error:', error)
@@ -785,19 +511,8 @@ export default function RoomsPage() {
     setRoomToDelete(null)
   }
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount)
-  }
-
   const applyTaskFilters = useCallback(() => {
     let result = [...tasks]
-
-    result = result.filter(task => task.status !== 'completed')
 
     if (taskStatusFilter !== 'all') {
       result = result.filter(task => task.status === taskStatusFilter)
@@ -810,8 +525,8 @@ export default function RoomsPage() {
     if (searchTerm) {
       const term = searchTerm.toLowerCase()
       result = result.filter(task =>
-        task.room_number.toLowerCase().includes(term) ||
-        task.assigned_to.toLowerCase().includes(term) ||
+        task.room_number?.toLowerCase().includes(term) ||
+        task.assigned_to?.toLowerCase().includes(term) ||
         (task.notes && task.notes.toLowerCase().includes(term))
       )
     }
@@ -819,7 +534,7 @@ export default function RoomsPage() {
     setFilteredTasks(result)
   }, [tasks, taskStatusFilter, priorityFilter, searchTerm])
 
-  const isTableMissingError = (error: any): boolean => {
+  const isTableMissingError = (error: {message: string; code: string}): boolean => {
     if (!error) return false
 
     return (
@@ -831,7 +546,7 @@ export default function RoomsPage() {
     )
   }
 
-  const fetchHousekeepingData = async () => {
+  const fetchHousekeepingData = useCallback(async () => {
     try {
       setLoading(true)
       setError(null)
@@ -866,7 +581,7 @@ export default function RoomsPage() {
             assigned_to: task.assigned_to || 'Unassigned'
           }))
           setTasks(transformedTasks)
-          console.log(`Loaded ${transformedTasks.length} housekeeping tasks`)
+
         }
       } catch (tasksError) {
         console.error('Error fetching tasks:', {
@@ -878,28 +593,7 @@ export default function RoomsPage() {
       }
 
       try {
-        const { data: staffData, error: staffError } = await supabase
-          .from('staff_members')
-          .select('*')
-          .eq('is_active', true)
-          .order('full_name')
-
-        if (staffError) {
-          if (isTableMissingError(staffError)) {
-            console.info('Staff management: Table not found, using empty staff list. This is normal for new installations.')
-            setStaff([])
-          } else {
-            console.warn('Staff members query issue:', {
-              message: staffError.message || 'Unknown error',
-              code: staffError.code || 'No error code',
-              details: staffError.details || 'No details'
-            })
-            setStaff([])
-          }
-        } else {
-          setStaff(staffData || [])
-          console.log(`Loaded ${(staffData || []).length} staff members`)
-        }
+        setStaff((await getRoomStaff()) as StaffMember[])
       } catch (staffErr) {
         console.error('Error fetching staff:', {
           error: staffErr,
@@ -910,19 +604,21 @@ export default function RoomsPage() {
       }
     } catch (err) {
       console.error('Error fetching housekeeping data:', err)
-      console.info('Housekeeping data fetch completed with warnings. This is normal if housekeeping features are not yet configured.')
     } finally {
-      console.info(`Data fetch complete - Tasks: ${tasks.length}, Staff: ${staff.length}`)
       setLoading(false)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    void Promise.all([fetchRooms(), fetchHousekeepingData(), fetchTypeImages()])
+  }, [fetchHousekeepingData, fetchTypeImages])
 
   const handleSync = async () => {
     try {
       setLoading(true)
       await fetchRooms()
       await fetchHousekeepingData()
-      console.log('Synchronization completed')
+
     } catch (err) {
       console.error('Error during sync:', err)
       setError('Failed to synchronize data')
@@ -934,7 +630,6 @@ export default function RoomsPage() {
   const handleDailyTasks = async () => {
     try {
       setLoading(true)
-      console.log('Creating daily housekeeping tasks...')
 
       const response = await fetch('/api/housekeeping/daily-maintenance', {
         method: 'POST',
@@ -946,7 +641,7 @@ export default function RoomsPage() {
       const result = await response.json()
 
       if (result.success) {
-        console.log(`Daily tasks created: ${result.message}`)
+
         await fetchHousekeepingData()
         toast.success('Daily tasks created', { description: result.message })
       } else {
@@ -956,37 +651,6 @@ export default function RoomsPage() {
       console.error('Error creating daily tasks:', err)
       setError(`Failed to create daily tasks: ${(err as Error).message}`)
       toast.error('Failed to create daily tasks', { description: (err as Error).message })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const handleCreateCheckoutTask = async (roomId: string) => {
-    try {
-      setLoading(true)
-      console.log(`Creating checkout cleaning task for room ${roomId}...`)
-
-      const response = await fetch('/api/housekeeping/checkout-cleaning', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ roomId })
-      })
-
-      const result = await response.json()
-
-      if (result.success) {
-        console.log(`Checkout cleaning task created: ${result.message}`)
-        await fetchHousekeepingData()
-        toast.success('Checkout cleaning task created', { description: result.message })
-      } else {
-        throw new Error(result.error || 'Failed to create checkout cleaning task')
-      }
-    } catch (err) {
-      console.error('Error creating checkout cleaning task:', err)
-      setError(`Failed to create checkout cleaning task: ${(err as Error).message}`)
-      toast.error('Failed to create checkout cleaning task', { description: (err as Error).message })
     } finally {
       setLoading(false)
     }
@@ -1110,14 +774,6 @@ export default function RoomsPage() {
 
   const handleMarkAsComplete = async (id: number) => {
     try {
-      const { data: taskData, error: fetchError } = await supabase
-        .from('housekeeping_tasks')
-        .select('room_id')
-        .eq('id', id)
-        .single()
-
-      if (fetchError) throw fetchError
-
       const { error: updateTaskError } = await supabase
         .from('housekeeping_tasks')
         .update({
@@ -1127,15 +783,6 @@ export default function RoomsPage() {
         .eq('id', id)
 
       if (updateTaskError) throw updateTaskError
-
-      if (taskData && taskData.room_id) {
-        const { error: updateRoomError } = await supabase
-          .from('rooms')
-          .update({ status: 'available' })
-          .eq('id', taskData.room_id)
-
-        if (updateRoomError) throw updateRoomError
-      }
 
       await fetchHousekeepingData()
       await fetchRooms()
@@ -1524,8 +1171,8 @@ export default function RoomsPage() {
               const gallery = Array.from(new Set(galleryRaw))
               const meta = typeMetaByName[room.type]
               const amenities = meta?.amenities && meta.amenities.length > 0 ? meta.amenities : []
-              const statusKey = (room.status || "available") as "available"|"occupied"|"reserved"|"cleaning"|"maintenance"|"out-of-order"
-              const statusLabel = room.status ? room.status.charAt(0).toUpperCase() + room.status.slice(1) : 'Available'
+              const statusKey = (room.status || "available") as "available"|"occupied"|"reserved"|"cleaning"|"maintenance"|"out_of_order"
+              const statusLabel = room.status ? room.status.charAt(0).toUpperCase() + room.status.slice(1).replaceAll('_', ' ') : 'Available'
 
               return (
               <Card key={room.id} className="overflow-hidden h-full flex flex-col">
@@ -1543,7 +1190,7 @@ export default function RoomsPage() {
                 <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                   <CardTitle className="text-sm font-medium">
                     Room {room.number}
-                    {room.floor && (
+                    {room.floor != null && (
                       <span className="block text-xs text-muted-foreground">
                         Floor {room.floor}
                       </span>
@@ -1553,7 +1200,7 @@ export default function RoomsPage() {
                 <CardContent className="flex-1 flex flex-col">
                   <div className="text-2xl font-bold">{room.type}</div>
                   <p className="text-xs text-muted-foreground">
-                    {formatCurrencyCompat((((Number(room.price) || Number(room.base_price) || 0) || room.base_price || 0) || room.base_price || 0))} per night
+                    {formatCurrencyCompat(Number(room.base_price ?? room.price ?? 0))} per night
                   </p>
 
                   {meta?.bed_configuration && (
@@ -1605,6 +1252,7 @@ export default function RoomsPage() {
                     <Button
                       variant="destructive"
                       size="sm"
+                      aria-label="Delete room"
                       onClick={() => setRoomToDelete(room)}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -1690,7 +1338,7 @@ export default function RoomsPage() {
                   <div className="grid gap-4 py-4">
                     <div className="grid grid-cols-4 items-center gap-4">
                       <Label htmlFor="room" className="text-right">Room</Label>
-                      <Select value={taskRoomId?.toString() || ""} onValueChange={(value) => setTaskRoomId(parseInt(value))}>
+                      <Select value={taskRoomId?.toString() || ""} onValueChange={setTaskRoomId}>
                         <SelectTrigger className="col-span-3">
                           <SelectValue placeholder="Select room" />
                         </SelectTrigger>
@@ -1913,8 +1561,9 @@ export default function RoomsPage() {
                               <Edit className="h-4 w-4" />
                             </Button>
                             <Button
-                              variant="outline"
+                              variant="destructive"
                               size="sm"
+                              aria-label="Delete task"
                               onClick={() => handleDeleteTask(task.id)}
                             >
                               <Trash2 className="h-4 w-4" />
@@ -2023,6 +1672,12 @@ export default function RoomsPage() {
             </div>
 
             <div className="grid gap-3">
+              <Label htmlFor="roomFloor" className="text-sm font-medium">Floor</Label>
+              <Input id="roomFloor" type="number" step={1} required value={roomFloor}
+                onChange={(e) => setRoomFloor(e.target.value)} placeholder="Enter floor number" className="h-10" />
+            </div>
+
+            <div className="grid gap-3">
               <Label htmlFor="roomType" className="text-sm font-medium">
                 Room Type
               </Label>
@@ -2035,7 +1690,7 @@ export default function RoomsPage() {
                       onChange={(e) => setNewCustomType(e.target.value)}
                       placeholder="Enter custom room type"
                       className="h-10 flex-1"
-                      onKeyPress={(e) => e.key === 'Enter' && handleAddCustomRoomType()}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddCustomRoomType() } }}
                     />
                     <Button
                       type="button"
@@ -2068,7 +1723,7 @@ export default function RoomsPage() {
                     if (value === "__add_custom__") {
                       setIsAddingCustomType(true)
                     } else {
-                      setRoomType(value)
+                      selectRoomType(value)
                     }
                   }}
                 >
@@ -2122,7 +1777,7 @@ export default function RoomsPage() {
               <Label htmlFor="roomStatus" className="text-sm font-medium">
                 Room Status
               </Label>
-              <Select value={roomStatus} onValueChange={setRoomStatus}>
+              <Select value={roomStatus} onValueChange={setRoomStatus} disabled={currentRoom?.status === 'occupied' || currentRoom?.status === 'cleaning'}>
                 <SelectTrigger id="roomStatus" className="h-10">
                   <SelectValue placeholder="Select status" />
                 </SelectTrigger>
@@ -2130,9 +1785,9 @@ export default function RoomsPage() {
                   <SelectItem value="available">Available</SelectItem>
                   <SelectItem value="maintenance">Maintenance</SelectItem>
                   <SelectItem value="cleaning">Cleaning</SelectItem>
-                  <SelectItem value="occupied">Occupied</SelectItem>
+                  <SelectItem value="occupied" disabled>Occupied (check-in only)</SelectItem>
                   <SelectItem value="reserved">Reserved</SelectItem>
-                  <SelectItem value="out-of-order">Out of Order</SelectItem>
+                  <SelectItem value="out_of_order">Out of Order</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -2150,7 +1805,7 @@ export default function RoomsPage() {
                       className="relative aspect-square rounded-lg overflow-hidden border bg-muted group"
                     >
 
-                      <img src={url} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                      <Image unoptimized fill src={url} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
                       {idx === 0 && (
                         <span className="absolute top-1 left-1 text-[10px] px-1.5 py-0.5 rounded bg-blue-600 text-white font-medium">
                           Main
@@ -2432,7 +2087,7 @@ export default function RoomsPage() {
                 <div className="relative w-full aspect-video bg-gray-100 dark:bg-gray-800 overflow-hidden">
                   {gallery.length > 0 ? (
 
-                    <img
+                    <Image unoptimized fill
                       key={idx}
                       src={gallery[idx]}
                       alt={`${viewRoom.type} ${viewRoom.number} - ${idx + 1}`}
@@ -2614,7 +2269,7 @@ function DashboardRoomCarousel({
   return (
     <div className="relative w-full h-56 bg-muted shrink-0 group">
 
-      <img
+      <Image unoptimized fill
         key={safeIdx}
         src={gallery[safeIdx]}
         alt={alt}
@@ -2627,7 +2282,7 @@ function DashboardRoomCarousel({
         type="button"
         onClick={(e) => {
           e.stopPropagation()
-          gallery.length > 1 && setIdx((i) => (i - 1 + gallery.length) % gallery.length)
+          if (gallery.length > 1) setIdx((i) => (i - 1 + gallery.length) % gallery.length)
         }}
         disabled={gallery.length <= 1}
         className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/80 hover:bg-white text-gray-900 flex items-center justify-center shadow-md disabled:opacity-50 disabled:cursor-not-allowed opacity-0 group-hover:opacity-100 transition-opacity"
@@ -2639,7 +2294,7 @@ function DashboardRoomCarousel({
         type="button"
         onClick={(e) => {
           e.stopPropagation()
-          gallery.length > 1 && setIdx((i) => (i + 1) % gallery.length)
+          if (gallery.length > 1) setIdx((i) => (i + 1) % gallery.length)
         }}
         disabled={gallery.length <= 1}
         className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/80 hover:bg-white text-gray-900 flex items-center justify-center shadow-md disabled:opacity-50 disabled:cursor-not-allowed opacity-0 group-hover:opacity-100 transition-opacity"

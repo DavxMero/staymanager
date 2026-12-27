@@ -5,11 +5,12 @@ import { Calendar as CalendarIcon, Users, Plus, Minus } from 'lucide-react';
 import { useState } from 'react';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { format } from 'date-fns';
+import { format, parseISO as parseLocal } from 'date-fns';
+import { hotelDay, nightsBetween } from '@/lib/stays';
 
 function parseISO(s: string): Date | undefined {
   if (!s) return undefined;
-  const d = new Date(s);
+  const d = parseLocal(s);
   return isNaN(d.getTime()) ? undefined : d;
 }
 
@@ -22,7 +23,7 @@ interface DateSelectionCardProps {
     checkIn?: string;
     checkOut?: string;
     adults?: number;
-    children?: number;
+    childCount?: number;
     onUpdate?: (data: { checkIn?: string; checkOut?: string; adults?: number; children?: number }) => void;
 }
 
@@ -30,22 +31,15 @@ export function DateSelectionCard({
     checkIn,
     checkOut,
     adults = 1,
-    children = 0,
+    childCount = 0,
     onUpdate
 }: DateSelectionCardProps) {
     const [localCheckIn, setLocalCheckIn] = useState(checkIn || '');
     const [localCheckOut, setLocalCheckOut] = useState(checkOut || '');
     const [localAdults, setLocalAdults] = useState(adults);
-    const [localChildren, setLocalChildren] = useState(children);
+    const [localChildren, setLocalChildren] = useState(childCount);
 
-    const handleUpdate = () => {
-        onUpdate?.({
-            checkIn: localCheckIn,
-            checkOut: localCheckOut,
-            adults: localAdults,
-            children: localChildren,
-        });
-    };
+    const today = hotelDay()
 
     const updateCount = (type: 'adults' | 'children', increment: number) => {
         if (type === 'adults') {
@@ -90,7 +84,7 @@ export function DateSelectionCard({
                                 >
                                     <CalendarIcon className="w-4 h-4 text-gray-500" />
                                     <span className={localCheckIn ? '' : 'text-gray-400'}>
-                                        {localCheckIn ? format(new Date(localCheckIn), 'EEE, dd MMM yyyy') : 'Select date'}
+                                        {localCheckIn ? format(parseLocal(localCheckIn), 'EEE, dd MMM yyyy') : 'Select date'}
                                     </span>
                                 </button>
                             </PopoverTrigger>
@@ -102,7 +96,7 @@ export function DateSelectionCard({
                                         const iso = toISO(d);
                                         setLocalCheckIn(iso);
                                         let newCheckOut = localCheckOut;
-                                        if (d && (!localCheckOut || new Date(localCheckOut) <= d)) {
+                                        if (d && (!localCheckOut || localCheckOut <= iso)) {
                                             const next = new Date(d);
                                             next.setDate(next.getDate() + 1);
                                             newCheckOut = toISO(next);
@@ -110,7 +104,7 @@ export function DateSelectionCard({
                                         }
                                         onUpdate?.({ checkIn: iso, checkOut: newCheckOut, adults: localAdults, children: localChildren });
                                     }}
-                                    disabled={(date) => date < new Date(new Date().setHours(0, 0, 0, 0))}
+                                    disabled={(date) => toISO(date) < today}
                                     initialFocus
                                 />
                             </PopoverContent>
@@ -128,7 +122,7 @@ export function DateSelectionCard({
                                 >
                                     <CalendarIcon className="w-4 h-4 text-gray-500" />
                                     <span className={localCheckOut ? '' : 'text-gray-400'}>
-                                        {localCheckOut ? format(new Date(localCheckOut), 'EEE, dd MMM yyyy') : 'Select date'}
+                                        {localCheckOut ? format(parseLocal(localCheckOut), 'EEE, dd MMM yyyy') : 'Select date'}
                                     </span>
                                 </button>
                             </PopoverTrigger>
@@ -141,11 +135,7 @@ export function DateSelectionCard({
                                         setLocalCheckOut(iso);
                                         onUpdate?.({ checkIn: localCheckIn, checkOut: iso, adults: localAdults, children: localChildren });
                                     }}
-                                    disabled={(date) => {
-                                        const min = localCheckIn ? new Date(localCheckIn) : new Date(new Date().setHours(0, 0, 0, 0));
-                                        min.setDate(min.getDate() + 1);
-                                        return date < min;
-                                    }}
+                                    disabled={(date) => toISO(date) <= (localCheckIn || today)}
                                     initialFocus
                                 />
                             </PopoverContent>
@@ -224,8 +214,8 @@ export function DateSelectionCard({
                         </div>
                         <div className="text-xs text-green-700 dark:text-green-400">
                             {localAdults} adult{localAdults > 1 ? 's' : ''}{localChildren > 0 && `, ${localChildren} child${localChildren > 1 ? 'ren' : ''}`} • {
-                                Math.ceil((new Date(localCheckOut).getTime() - new Date(localCheckIn).getTime()) / (1000 * 60 * 60 * 24))
-                            } night{Math.ceil((new Date(localCheckOut).getTime() - new Date(localCheckIn).getTime()) / (1000 * 60 * 60 * 24)) > 1 ? 's' : ''}
+                                nightsBetween(localCheckIn, localCheckOut)
+                            } night{nightsBetween(localCheckIn, localCheckOut) > 1 ? 's' : ''}
                         </div>
                     </motion.div>
                 )}

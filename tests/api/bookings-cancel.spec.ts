@@ -1,17 +1,18 @@
 import { test, expect, request as pwRequest, type APIRequestContext } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { readFileSync } from 'node:fs';
+import { loadEnvFile } from 'node:process';
 
-const env = readFileSync('.env.local', 'utf8');
-const SUPABASE_URL = env.match(/NEXT_PUBLIC_SUPABASE_URL=(.+)/)?.[1].trim() ?? '';
-const ANON_KEY = env.match(/NEXT_PUBLIC_SUPABASE_ANON_KEY=(.+)/)?.[1].trim().replace(/^["']|["']$/g, '') ?? '';
-const SERVICE_KEY = env.match(/SUPABASE_SERVICE_ROLE_KEY=(.+)/)?.[1].trim().replace(/^["']|["']$/g, '') ?? '';
+loadEnvFile('.env.local');
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
 
-const E2E_PASSWORD = 'E2eTestPass123!';
+const E2E_PASSWORD = process.env.E2E_PASSWORD;
+if (!E2E_PASSWORD) throw new Error('Set E2E_PASSWORD for the two API test accounts in .env.local');
 const OWNER_EMAIL = 'e2e.guest@staymanager.test';
 const OTHER_EMAIL = 'e2e.guest2@staymanager.test';
-const E2E_TAG = 'E2E-CANCEL-TEST';
+const E2E_TAG = 'E2E-CANCEL-TEST-' + crypto.randomUUID();
 
 const service: SupabaseClient = createClient(SUPABASE_URL, SERVICE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
@@ -32,13 +33,13 @@ function isoDate(offsetDays: number): string {
 
 async function signIn(email: string): Promise<string> {
   const anon = createClient(SUPABASE_URL, ANON_KEY, { auth: { persistSession: false } });
-  const { data, error } = await anon.auth.signInWithPassword({ email, password: E2E_PASSWORD });
+  const { data, error } = await anon.auth.signInWithPassword({ email, password: E2E_PASSWORD! });
   if (error || !data.session) throw new Error(`Sign-in failed for ${email}: ${error?.message}`);
   return data.session.access_token;
 }
 
 let seedSeq = 0;
-async function seedReservation(opts: { status: string; email?: string; offset: number }) {
+async function seedReservation(opts: { status: string; email?: string; offset: number; paid?: boolean }) {
   seedSeq += 1;
   const suffix = `${Date.now().toString().slice(-6)}${seedSeq}`;
   const { data, error } = await service
@@ -62,7 +63,7 @@ async function seedReservation(opts: { status: string; email?: string; offset: n
       total_amount: 200000,
       total_price: 200000,
       status: opts.status,
-      payment_status: 'pending',
+      payment_status: opts.paid ? 'paid' : 'pending',
       notes: E2E_TAG,
     })
     .select('id, status')
@@ -72,7 +73,6 @@ async function seedReservation(opts: { status: string; email?: string; offset: n
 }
 
 test.beforeAll(async () => {
-  await service.from('reservations').delete().eq('notes', E2E_TAG);
   const { data: rooms } = await service.from('rooms').select('id, number, type').limit(1);
   if (!rooms?.length) throw new Error('No rooms in DB to seed against');
   room = rooms[0];
@@ -82,7 +82,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await service.from('reservations').delete().eq('notes', E2E_TAG);
+  await service.from('reservations').delete().eq('notes', E2E_TAG).throwOnError();
   await api?.dispose();
 });
 
@@ -161,4 +161,14 @@ test('unknown booking id → 404', async () => {
     data: {},
   });
   expect(resp.status()).toBe(404);
+});
+
+test('paid bookings require staff assistance for cancellation and restore', async () => {
+  for (const [status, action] of [['confirmed', 'cancel'], ['cancelled', 'restore']]) {
+    const booking = await seedReservation({ status, offset: 60, paid: true });
+    const response = await api.post('/api/bookings/' + booking.id + '/' + action, { headers: authHeaders(ownerToken) });
+    expect(response.status()).toBe(403);
+    const { data } = await service.from('reservations').select('status').eq('id', booking.id).single().throwOnError();
+    expect(data?.status).toBe(status);
+  }
 });

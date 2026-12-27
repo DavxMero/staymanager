@@ -1,18 +1,16 @@
 "use server"
 
-import { createClient } from '@supabase/supabase-js'
+import { getServerUserContext, hasPermission, serviceClient as supabaseAdmin } from '@/lib/auth/server-permissions'
+import { z } from 'zod'
+import { hotelDay } from '@/lib/stays'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
+async function requireAccess() {
+    const ctx = await getServerUserContext()
+    if (!ctx || !hasPermission(ctx, 'occupancy', 'guests')) throw new Error('Access denied')
+}
 
 export async function adminFetchCalendarReservations(startDateStr: string, endDateStr: string) {
+    await requireAccess()
     const { data, error } = await supabaseAdmin
         .from('reservations')
         .select('id, room_id, guest_id, guest_name, guest_phone, guest_email, check_in, check_out, actual_check_in, actual_check_out, status, payment_status, total_amount, room_rate')
@@ -28,6 +26,7 @@ export async function adminFetchCalendarReservations(startDateStr: string, endDa
 }
 
 export async function adminFetchGuestHistory(guestId: string, reservationId: string) {
+    await requireAccess()
     try {
         const { data: historyData } = await supabaseAdmin
             .from('reservations')
@@ -59,36 +58,28 @@ export async function adminFetchGuestHistory(guestId: string, reservationId: str
 }
 
 export async function adminFetchActiveReservations() {
+    await requireAccess()
     const { data, error } = await supabaseAdmin
         .from('reservations')
-        .select('room_id, status')
+        .select('room_id, status, check_in, check_out')
         .in('status', ['confirmed', 'checked-in'])
         
     if (error) {
         console.error("Admin fetch active reservations error:", error)
         return []
     }
-    return data || []
+    const today = hotelDay()
+    return (data || []).filter(r => r.status === 'checked-in' || (r.check_in <= today && r.check_out > today))
 }
 
 export async function adminFetchCheckoutData(roomId: string | number) {
+    await requireAccess()
     try {
-        const { data, error: reservationError } = await supabaseAdmin
-            .from('reservations')
-            .select('*')
-            .eq('room_id', roomId)
-            .in('status', ['checked-in', 'overdue', 'checked-out'])
-            .order('created_at', { ascending: false })
-
-        if (reservationError) throw reservationError
-        
-        
-        const statusPriority: Record<string, number> = { 'checked-in': 0, 'overdue': 1, 'checked-out': 2 }
-        const sorted = (data || []).sort((a: any, b: any) => (statusPriority[a.status] ?? 99) - (statusPriority[b.status] ?? 99))
-        const reservationData = sorted[0];
-        if (!reservationData) {
-            throw new Error('No active reservation found for this room')
-        }
+        const { data: reservationData, error } = await supabaseAdmin
+            .from('reservations').select('*').eq('room_id', roomId).eq('status', 'checked-in').single()
+        if (error || !reservationData) throw new Error('No current guest for this room')
+        const { data: balance, error: balanceError } = await supabaseAdmin.rpc('stay_balance', { p_id: reservationData.id }).single()
+        if (balanceError) throw balanceError
 
         const { data: billingData, error: billingError } = await supabaseAdmin
             .from('billing_items')
@@ -97,12 +88,11 @@ export async function adminFetchCheckoutData(roomId: string | number) {
             .eq('status', 'pending')
             .order('service_date', { ascending: false })
 
-        if (billingError) {
-            console.error('Error fetching billing items:', billingError)
-        }
+        if (billingError) throw billingError
 
         return {
             reservation: reservationData,
+            balance: balance as { held: number; outstanding: number; extras: number },
             unpaidBills: billingData || []
         }
     } catch (e) {
@@ -112,12 +102,14 @@ export async function adminFetchCheckoutData(roomId: string | number) {
 }
 
 export async function adminFetchCheckinReservations(roomId: string | number) {
+    await requireAccess()
     try {
         const { data, error } = await supabaseAdmin
             .from('reservations')
             .select('*')
             .eq('room_id', roomId)
             .eq('status', 'confirmed')
+            .lte('check_in', hotelDay()).gt('check_out', hotelDay())
             .order('check_in', { ascending: true })
 
         if (error) throw error
@@ -129,6 +121,7 @@ export async function adminFetchCheckinReservations(roomId: string | number) {
 }
 
 export async function adminFetchCancelledReservations(roomId: string | number) {
+    await requireAccess()
     const { data, error } = await supabaseAdmin
         .from('reservations')
         .select('*')
@@ -145,11 +138,14 @@ export async function adminFetchCancelledReservations(roomId: string | number) {
 }
 
 export async function adminFetchHousekeepingStaff() {
+    await requireAccess()
     try {
         const { data, error } = await supabaseAdmin
-            .from('profiles')
-            .select('id, full_name, role, department')
-            .or('role.ilike.%housekeeping%,department.ilike.%housekeeping%,role.ilike.%cleaning%,role.ilike.%housekeeper%')
+            .from('staff_members')
+            .select('id, full_name, role')
+            .eq('is_active', true)
+            .ilike('role', '%housekeep%')
+            .order('full_name')
 
         if (error) {
             console.error("Admin fetch housekeeping staff error:", error)
@@ -160,4 +156,14 @@ export async function adminFetchHousekeepingStaff() {
         console.error("Admin fetch housekeeping staff error:", e)
         return []
     }
+}
+
+export async function completeCheckoutCleaning(room: string, staff: string) {
+    const ctx = await getServerUserContext()
+    if (!ctx || !hasPermission(ctx, 'occupancy', 'rooms')) throw new Error('Access denied')
+    const { error } = await supabaseAdmin.rpc('complete_checkout_cleaning', {
+        p_room: z.string().uuid().parse(room),
+        p_staff: staff ? z.coerce.number().int().positive().parse(staff) : null,
+    })
+    if (error) throw new Error('Check the room status and staff assignment, then try again.')
 }

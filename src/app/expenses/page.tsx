@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useEffect } from "react"
+import { hotelDay } from "@/lib/stays"
+import { useRef, useCallback, useState, useEffect } from "react"
 import { motion } from "framer-motion"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -35,12 +36,8 @@ import {
   Edit,
   Trash2,
   Receipt,
-  TrendingUp,
-  TrendingDown,
-  Calendar,
-  AlertTriangle,
-  CheckCircle,
-  Clock,
+  TrendingUp, Calendar,
+  AlertTriangle, Clock,
   FileText,
   Repeat,
   RefreshCw,
@@ -58,7 +55,6 @@ const EXPENSE_CATEGORIES = [
   { value: 'staff', label: 'Staff', color: 'bg-purple-100 text-purple-800' },
   { value: 'marketing', label: 'Marketing', color: 'bg-pink-100 text-pink-800' },
   { value: 'food', label: 'Food & Beverage', color: 'bg-yellow-100 text-yellow-800' },
-  { value: 'cleaning', label: 'Cleaning', color: 'bg-teal-100 text-teal-800' },
   { value: 'other', label: 'Other', color: 'bg-gray-100 text-gray-800' },
 ]
 
@@ -72,7 +68,8 @@ const PAYMENT_METHODS = [
 const STATUS_OPTIONS = [
   { value: 'pending', label: 'Pending', color: 'bg-orange-100 text-orange-800' },
   { value: 'approved', label: 'Approved', color: 'bg-green-100 text-green-800' },
-  { value: 'rejected', label: 'Rejected', color: 'bg-red-100 text-red-800' },
+  { value: 'paid', label: 'Paid', color: 'bg-green-100 text-green-800' },
+  { value: 'cancelled', label: 'Cancelled', color: 'bg-red-100 text-red-800' },
 ]
 
 export default function ExpensesPage() {
@@ -112,57 +109,16 @@ export default function ExpensesPage() {
     recurring_period: 'monthly'
   })
 
-  const fetchExpenses = async () => {
-    try {
-      setLoading(true)
-      setError(null)
-
-      const params = new URLSearchParams({
-        category: filters.category,
-        status: filters.status,
-        startDate: filters.startDate,
-        endDate: filters.endDate
-      })
-
-      const response = await fetch(`/api/expenses?${params}`)
-      const result = await response.json()
-
-      if (!response.ok) {
-        throw new Error(result.error || 'Failed to fetch expenses')
-      }
-
-      if (result.success) {
-        setExpenses(result.data)
-        calculateStats(result.data)
-      } else {
-        throw new Error(result.error || 'Failed to load expenses')
-      }
-    } catch (err) {
-      console.error('Error fetching expenses:', err)
-      setError(err instanceof Error ? err.message : 'Failed to load expenses')
-      toast({
-        variant: "destructive",
-        title: "Error Loading Expenses",
-        description: "Failed to fetch expense data. Please try again.",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const calculateStats = (expenseData: Expense[]) => {
-    const total = expenseData.reduce((sum, expense) => sum + expense.amount, 0)
+  const calculateStats = useCallback((expenseData: Expense[]) => {
+    const paid = expenseData.filter(expense => expense.status === 'paid')
+    const total = paid.reduce((sum, expense) => sum + expense.amount, 0)
     const pending = expenseData.filter(e => e.status === 'pending').length
 
-    const currentMonth = new Date().getMonth()
-    const currentYear = new Date().getFullYear()
-    const monthlyExpenses = expenseData.filter(expense => {
-      const expenseDate = new Date(expense.expense_date)
-      return expenseDate.getMonth() === currentMonth && expenseDate.getFullYear() === currentYear
-    })
+    const currentMonth = hotelDay().slice(0, 7)
+    const monthlyExpenses = paid.filter(expense => expense.expense_date.startsWith(currentMonth))
     const monthlyTotal = monthlyExpenses.reduce((sum, expense) => sum + expense.amount, 0)
 
-    const categoryTotals = expenseData.reduce((acc, expense) => {
+    const categoryTotals = paid.reduce((acc, expense) => {
       acc[expense.category] = (acc[expense.category] || 0) + expense.amount
       return acc
     }, {} as Record<string, number>)
@@ -180,7 +136,51 @@ export default function ExpensesPage() {
       pendingApproval: pending,
       topCategory
     })
-  }
+  }, [])
+
+  const pendingRequest = useRef<AbortController | null>(null)
+  const fetchExpenses = useCallback(async () => {
+    pendingRequest.current?.abort()
+    const request = new AbortController()
+    pendingRequest.current = request
+    try {
+      setLoading(true)
+      setError(null)
+
+      const params = new URLSearchParams({
+        category: filters.category,
+        status: filters.status,
+        startDate: filters.startDate,
+        endDate: filters.endDate
+      })
+
+      const response = await fetch(`/api/expenses?${params}`, { signal: request.signal })
+      const result = await response.json()
+      if (request.signal.aborted) return
+
+      if (!response.ok) {
+        throw new Error(result.error || 'Failed to fetch expenses')
+      }
+
+      if (result.success) {
+        setExpenses(result.data)
+        calculateStats(result.data)
+      } else {
+        throw new Error(result.error || 'Failed to load expenses')
+      }
+    } catch (err) {
+      if (request.signal.aborted) return
+      console.error('Error fetching expenses:', err)
+      setError(err instanceof Error ? err.message : 'Failed to load expenses')
+      toast({
+        variant: "destructive",
+        title: "Error Loading Expenses",
+        description: "Failed to fetch expense data. Please try again.",
+      })
+    } finally {
+      if (!request.signal.aborted) setLoading(false)
+    }
+  }, [filters, toast, calculateStats])
 
   const handleSubmit = async () => {
     try {
@@ -324,8 +324,9 @@ export default function ExpensesPage() {
   }
 
   useEffect(() => {
-    fetchExpenses()
-  }, [filters])
+    void fetchExpenses()
+    return () => pendingRequest.current?.abort()
+  }, [fetchExpenses])
 
   if (loading) {
     return (
@@ -575,10 +576,10 @@ export default function ExpensesPage() {
                   </Select>
                 </div>
                 <div>
-                  <Label htmlFor="receipt_url">Receipt URL</Label>
+                  <Label htmlFor="receipt_url">Receipt number</Label>
                   <Input
                     id="receipt_url"
-                    placeholder="https://..."
+                    placeholder="Receipt number"
                     value={formData.receipt_url}
                     onChange={(e) => setFormData(prev => ({ ...prev, receipt_url: e.target.value }))}
                   />
@@ -646,7 +647,7 @@ export default function ExpensesPage() {
           <Card className="relative overflow-hidden">
             <div className="absolute top-0 right-0 w-24 h-24 bg-gradient-to-br from-red-400 to-red-600 rounded-full -translate-y-8 translate-x-8 opacity-10" />
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">Total Expenses</CardTitle>
+              <CardTitle className="text-sm font-medium text-muted-foreground">Paid Expenses</CardTitle>
               <DollarSign className="h-5 w-5 text-red-600" />
             </CardHeader>
             <CardContent>
@@ -802,8 +803,9 @@ export default function ExpensesPage() {
                           <Edit className="h-4 w-4" />
                         </Button>
                         <Button
-                          variant="ghost"
+                          variant="destructive"
                           size="sm"
+                          aria-label="Delete expense"
                           onClick={() => handleDelete(expense.id)}
                         >
                           <Trash2 className="h-4 w-4" />

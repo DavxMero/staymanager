@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabaseClient'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
 export async function POST(request: NextRequest) {
   try {

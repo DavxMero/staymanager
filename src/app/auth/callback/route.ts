@@ -26,42 +26,13 @@ export async function GET(request: NextRequest) {
             }
         )
 
-        const { data, error } = await supabase.auth.exchangeCodeForSession(code)
+        const { error } = await supabase.auth.exchangeCodeForSession(code)
 
         if (error) {
             console.error('❌ OAuth error:', error.message)
             return NextResponse.redirect(`${origin}/login?error=auth_failed`)
         }
 
-        if (data.session) {
-            console.log('✅ OAuth Success! User:', data.session.user.email)
-
-            const { data: existingRoles } = await supabase
-                .from('user_roles')
-                .select('id')
-                .eq('user_id', data.session.user.id)
-                .limit(1)
-
-            if (!existingRoles || existingRoles.length === 0) {
-                console.log('👤 New OAuth user - assigning default guest role...')
-
-                const { data: guestRole } = await supabase
-                    .from('roles')
-                    .select('id')
-                    .eq('name', 'guest')
-                    .single()
-
-                if (guestRole) {
-                    await supabase
-                        .from('user_roles')
-                        .insert({
-                            user_id: data.session.user.id,
-                            role_id: guestRole.id
-                        })
-                    console.log('✅ Assigned guest role to new user')
-                }
-            }
-        }
     }
 
     return NextResponse.redirect(`${origin}/chatbot`)

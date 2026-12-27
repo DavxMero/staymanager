@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useSyncExternalStore } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { motion } from "framer-motion"
 import {
@@ -83,6 +83,16 @@ interface DashboardClientProps {
   brandingName: string
 }
 
+const surveyKey = 'staymanager:thesis-survey-dismissed'
+function subscribeToSurvey(callback: () => void) {
+  window.addEventListener('storage', callback)
+  window.addEventListener('survey-dismissed', callback)
+  return () => {
+    window.removeEventListener('storage', callback)
+    window.removeEventListener('survey-dismissed', callback)
+  }
+}
+
 export function DashboardClient({
   initialRooms,
   initialReservations,
@@ -99,17 +109,12 @@ export function DashboardClient({
   const [staffCount] = useState(initialStaffCount)
 
   
-  const [surveyBannerVisible, setSurveyBannerVisible] = useState(false)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const dismissed = window.localStorage.getItem('staymanager:thesis-survey-dismissed')
-    if (!dismissed) setSurveyBannerVisible(true)
-  }, [])
+  const surveyBannerVisible = useSyncExternalStore(
+    subscribeToSurvey, () => !window.localStorage.getItem(surveyKey), () => false
+  )
   const dismissSurveyBanner = () => {
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem('staymanager:thesis-survey-dismissed', '1')
-    }
-    setSurveyBannerVisible(false)
+    window.localStorage.setItem(surveyKey, '1')
+    window.dispatchEvent(new Event('survey-dismissed'))
   }
 
   const greeting = useMemo(() => {
@@ -180,8 +185,8 @@ export function DashboardClient({
   const occupancyRate = totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0
 
   const derivedRoomTypes = useMemo(() => {
-    const typeMap = new Map<string, { name: string; rooms: any[]; totalPrice: number; image: string; description: string; amenities: string[]; maxOccupancy: number }>()
-    rooms.forEach((room: any) => {
+    const typeMap = new Map<string, { name: string; rooms: Room[]; totalPrice: number; image: string; description: string; amenities: string[]; maxOccupancy: number }>()
+    rooms.forEach((room) => {
       const typeName = room.type || 'Standard'
       if (!typeMap.has(typeName)) {
         typeMap.set(typeName, {
@@ -190,7 +195,7 @@ export function DashboardClient({
           totalPrice: 0,
           image: '',
           description: room.description || `Experience comfortable stay in our ${typeName} room with premium facilities designed for your ultimate relaxation.`,
-          amenities: room.amenities || ['Free Wi-Fi', 'Air Conditioning', 'Flat-screen TV', 'Mini Bar'],
+          amenities: room.amenities ?? [],
           maxOccupancy: room.max_occupancy || 2
         })
       }
@@ -205,7 +210,7 @@ export function DashboardClient({
       avgPrice: entry.rooms.length > 0 ? Math.round(entry.totalPrice / entry.rooms.length) : 0,
       roomCount: entry.rooms.length,
       image: entry.image,
-      availableCount: entry.rooms.filter((r: any) => r.status === 'available').length,
+      availableCount: entry.rooms.filter((r) => r.status === 'available').length,
       description: entry.description,
       amenities: entry.amenities,
       maxOccupancy: entry.maxOccupancy

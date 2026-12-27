@@ -32,7 +32,7 @@
 
 ## Prasyarat
 
-- Node.js 20+ dan **pnpm 10** (`corepack enable` lalu `corepack prepare pnpm@10.33.0 --activate`)
+- Node.js 20+ dan **pnpm 10** (`corepack enable` lalu `corepack prepare pnpm@10.33.0 --activate`). Versi yang dipakai saat pengembangan & pengujian: **Node.js 24.7.0** (lihat `.nvmrc`)
 - Akun **Supabase** (project baru per hotel)
 - **Google Gemini API key** — ambil di <https://ai.google.dev/apikey>
 
@@ -60,19 +60,17 @@ pnpm install
 
 ### 3. Siapkan skema database
 
-Provision skema penuh ke project Supabase yang baru, lalu terapkan migrasi inkremental yang ada di repo:
+Untuk database Supabase kosong, jalankan [skema dasar](supabase/schema.sql) satu kali. Setelah itu, terapkan semua berkas di [supabase/migrations](supabase/migrations) sesuai urutan nama sebelum menjalankan versi aplikasi ini.
+
+Untuk project lama, cadangkan database dan periksa riwayat migrasi terlebih dahulu. Lewati skema dasar dan terapkan hanya migrasi yang belum terpasang. Periksa reservasi aktif yang tumpang tindih sebelum memasang batasan tanggal. Uji kebijakan akses dan peran staf di staging karena migrasi RLS mengatur ulang hak tabel dan mempertahankan kebijakan lama yang bisa membatasi akses.
 
 ```bash
-# Migrasi inkremental yang disertakan repo:
-#   supabase/migrations/20260610090000_add_reservation_cancellation_audit.sql
-#   supabase/migrations/20260610120000_enable_realtime_publication.sql
-
-# Dengan Supabase CLI (rekomendasi):
 supabase link --project-ref <PROJECT_REF>
+supabase migration list
+supabase db push --dry-run
+# Setelah daftar migrasi dan target diperiksa
 supabase db push
 ```
-
-> **Catatan:** repo hanya menyertakan migrasi inkremental. Skema dasar (tabel `profiles`, `roles`, `user_roles`, `rooms`, `reservations`, `guests`, `invoices`, `payments`, `housekeeping_tasks`, `inventory_*`, dst.) perlu disediakan terlebih dahulu di project Supabase. Lihat [Catatan Skema](#catatan-skema-database) di bawah.
 
 ### 4. Konfigurasi environment variables
 
@@ -86,10 +84,10 @@ cp .env.example .env.local
 # Supabase
 NEXT_PUBLIC_SUPABASE_URL="https://<project-ref>.supabase.co"
 NEXT_PUBLIC_SUPABASE_ANON_KEY="..."
+NEXT_PUBLIC_HOTEL_TIME_ZONE="Asia/Makassar"
 SUPABASE_SERVICE_ROLE_KEY="..."          # RAHASIA — jangan commit / jangan expose ke client
 
-# Google Gemini (chatbot)
-# Multi-key: pisahkan dengan koma untuk round-robin load distribution
+# Google Gemini (chatbot) — isi satu key saja
 GOOGLE_GENERATIVE_AI_API_KEY="AIzaSy..."
 ```
 
@@ -148,8 +146,8 @@ Artinya tiap hotel bebas mendefinisikan set role sendiri (mis. *Owner, Manager, 
 ## Chatbot (Gemini)
 
 - Diatur di `src/app/api/chat/route.ts`.
-- Model default **Gemini 2.5 Flash**; mendukung 2.5 Pro, 2.0 Flash, 2.0 Flash Lite.
-- `GOOGLE_GENERATIVE_AI_API_KEY` boleh berisi **beberapa key dipisah koma** → round-robin untuk distribusi beban/rate-limit.
+- Melalui **Settings → AI**, pengelola dapat memilih Gemini 2.5 Flash (bawaan) atau Pro, mengubah gaya bahasa, dan menonaktifkan pembuatan reservasi baru melalui chat. Server membaca pengaturan dari `hotel_settings.chat_config`.
+- `GOOGLE_GENERATIVE_AI_API_KEY` diisi **satu key saja**. Nilai dipakai apa adanya sebagai satu API key — key ganda dipisah koma tidak didukung dan akan menyebabkan autentikasi gagal.
 
 ---
 
@@ -177,9 +175,15 @@ Tabel inti meliputi: `profiles`, `roles`, `user_roles`, `staff_members`, `rooms`
 `service_items`, `inventory_items`, `inventory_suppliers`, `inventory_purchase_orders`,
 `inventory_purchase_order_items`, `inventory_transactions`, dan tabel chat.
 
-Aktifkan **RLS** pada semua tabel dan sesuaikan policy dengan model role di atas. Realtime publication diaktifkan lewat migrasi `20260610120000_enable_realtime_publication.sql`.
+Migrasi `20261227015418_role_policies.sql` mengaktifkan RLS pada tabel aplikasi dan memberi peran tamu saat pendaftaran. Periksa peran pengguna lama dan keterkaitan profil tamu dengan akun yang sudah terverifikasi. Realtime publication diaktifkan lewat migrasi `20260610105100_enable_realtime_publication.sql`.
 
 ---
+
+## Pengujian lokal
+
+Gunakan versi Node di `.nvmrc` untuk `pnpm test:stays`. Pengujian ini memeriksa pembayaran, pengembalian deposit, zona waktu, dan malam menginap tanpa koneksi database.
+
+Hanya pada database uji terisolasi yang sudah dimigrasi, jalankan `tests/stays.sql`, `tests/role-access.sql`, dan `tests/chat-booking.sql` lewat psql dengan `-X -v ON_ERROR_STOP=1 -f <berkas>`. Gunakan koneksi administrator uji yang dapat beralih peran. Setiap berkas membatalkan transaksi setelah pemeriksaan selesai. Tes memakai data sintetis. Jangan jalankan skrip ini di database hotel.
 
 ## Scripts
 
@@ -190,6 +194,5 @@ Aktifkan **RLS** pada semua tabel dan sesuaikan policy dengan model role di atas
 | `pnpm build` | Build produksi |
 | `pnpm start` | Jalankan hasil build |
 | `pnpm lint` | ESLint |
+| `pnpm test:stays` | Uji perhitungan masa inap |
 | `pnpm clean` | Hapus `.next` |
-</content>
-</invoke>

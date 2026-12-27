@@ -1,38 +1,17 @@
 'use client'
 
 import { useState, useEffect } from "react"
-import { motion } from "framer-motion"
-import { createClient } from "@supabase/supabase-js"
 import {
   Package,
-  Search,
-  Filter,
-  Plus,
-  MoreVertical,
-  AlertTriangle,
-  Download,
-  RefreshCw,
+  Search, Plus, AlertTriangle, RefreshCw,
   Truck,
-  DollarSign,
-  TrendingUp,
-  TrendingDown,
-  PackageX,
-  PackageCheck,
-  BarChart3,
-  MapPin,
-  Edit,
-  Trash2,
-  Minus,
+  DollarSign, Edit, Minus,
   FileText,
-  Users,
-  Calendar,
-  CheckCircle2,
-  XCircle,
-  Loader2,
+  Users, CheckCircle2, Loader2
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -42,9 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
 import {
   Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
+  DialogContent, DialogHeader,
   DialogTitle,
   DialogTrigger,
   DialogFooter
@@ -59,11 +36,6 @@ import {
 } from "@/components/ui/table"
 import { toast } from "sonner"
 import { InventoryItem, InventorySupplier, PurchaseOrder } from "@/types"
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
 
 const INVENTORY_CATEGORIES = [
   { value: 'housekeeping', label: 'Housekeeping', color: 'bg-blue-100 text-blue-800' },
@@ -85,7 +57,6 @@ const STATUS_OPTIONS = [
 const UNITS = ['pcs', 'kg', 'liter', 'box', 'pack', 'bottle', 'can', 'set', 'meter', 'roll']
 
 export default function LogisticsPage() {
-  const [activeTab, setActiveTab] = useState("inventory")
   const [loading, setLoading] = useState(true)
 
   const [inventory, setInventory] = useState<InventoryItem[]>([])
@@ -151,11 +122,10 @@ export default function LogisticsPage() {
     try {
       const response = await fetch('/api/inventory')
       const result = await response.json()
-      if (result.success) {
-        setInventory(result.data)
-      }
+      if (!response.ok || !result.success) throw new Error(result.error || 'Unable to load data')
+      setInventory(result.data)
     } catch (error) {
-      console.error('Failed to fetch inventory:', error)
+      toast.error('Failed to fetch inventory', { description: error instanceof Error ? error.message : 'Try again.' })
     }
   }
 
@@ -163,11 +133,10 @@ export default function LogisticsPage() {
     try {
       const response = await fetch('/api/suppliers')
       const result = await response.json()
-      if (result.success) {
-        setSuppliers(result.data)
-      }
+      if (!response.ok || !result.success) throw new Error(result.error || 'Unable to load data')
+      setSuppliers(result.data)
     } catch (error) {
-      console.error('Failed to fetch suppliers:', error)
+      toast.error('Failed to fetch suppliers', { description: error instanceof Error ? error.message : 'Try again.' })
     }
   }
 
@@ -175,11 +144,10 @@ export default function LogisticsPage() {
     try {
       const response = await fetch('/api/purchase-orders')
       const result = await response.json()
-      if (result.success) {
-        setPurchaseOrders(result.data)
-      }
+      if (!response.ok || !result.success) throw new Error(result.error || 'Unable to load data')
+      setPurchaseOrders(result.data)
     } catch (error) {
-      console.error('Failed to fetch POs:', error)
+      toast.error('Failed to fetch POs', { description: error instanceof Error ? error.message : 'Try again.' })
     }
   }
 
@@ -215,8 +183,8 @@ export default function LogisticsPage() {
       } else {
         throw new Error(result.error)
       }
-    } catch (error: any) {
-      toast.error('Failed to save item', { description: error.message })
+    } catch (error) {
+      toast.error('Failed to save item', { description: error instanceof Error ? error.message : 'Please try again.' })
     } finally {
       setSavingItem(false)
     }
@@ -239,8 +207,8 @@ export default function LogisticsPage() {
       } else {
         throw new Error(result.error)
       }
-    } catch (error: any) {
-      toast.error('Failed to add supplier', { description: error.message })
+    } catch (error) {
+      toast.error('Failed to add supplier', { description: error instanceof Error ? error.message : 'Please try again.' })
     } finally {
       setSavingSupplier(false)
     }
@@ -284,8 +252,8 @@ export default function LogisticsPage() {
       } else {
         throw new Error(result.error)
       }
-    } catch (error: any) {
-      toast.error('Failed to create purchase order', { description: error.message })
+    } catch (error) {
+      toast.error('Failed to create purchase order', { description: error instanceof Error ? error.message : 'Please try again.' })
     } finally {
       setCreatingPO(false)
     }
@@ -306,8 +274,8 @@ export default function LogisticsPage() {
       } else {
         throw new Error(result.error)
       }
-    } catch (error: any) {
-      toast.error('Failed to receive PO', { description: error.message })
+    } catch (error) {
+      toast.error('Failed to receive PO', { description: error instanceof Error ? error.message : 'Please try again.' })
     }
   }
 
@@ -339,6 +307,8 @@ export default function LogisticsPage() {
 
     return matchesSearch && matchesCategory && matchesStatus && matchesLowStock
   })
+
+  if (loading) return <p role="status" className="p-6">Loading inventory and suppliers…</p>
 
   return (
     <div className="container mx-auto py-8 space-y-8">
@@ -408,7 +378,7 @@ export default function LogisticsPage() {
         </Card>
       </div>
 
-      <Tabs defaultValue="inventory" className="w-full" onValueChange={setActiveTab}>
+      <Tabs defaultValue="inventory" className="w-full">
         <TabsList className="grid w-full grid-cols-3 lg:w-[400px]">
           <TabsTrigger value="inventory">Inventory</TabsTrigger>
           <TabsTrigger value="suppliers">Suppliers</TabsTrigger>

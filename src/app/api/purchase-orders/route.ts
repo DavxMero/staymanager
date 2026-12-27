@@ -1,11 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
 
 export async function GET(request: NextRequest) {
     try {
@@ -43,51 +38,15 @@ export async function POST(request: NextRequest) {
         if (!hasPermission(ctx, 'operations')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
         const body = await request.json()
-        const { po_number, supplier_id, status, notes, expected_delivery_date, items } = body
-
-        if (!po_number || !supplier_id) {
-            return NextResponse.json({ error: 'PO Number and Supplier are required' }, { status: 400 })
+        if (body.status === 'received' || !body.po_number || !body.supplier_id) {
+            return NextResponse.json({ error: 'Check the PO number, supplier and status' }, { status: 400 })
         }
-
-        const { data: po, error: poError } = await supabase
-            .from('inventory_purchase_orders')
-            .insert([{
-                po_number,
-                supplier_id,
-                status: status || 'draft',
-                notes,
-                expected_delivery_date
-            }])
-            .select()
-            .single()
-
-        if (poError) {
-            console.error('Error creating purchase order:', poError)
-            return NextResponse.json({ error: poError.message }, { status: 500 })
-        }
-
-        if (items && Array.isArray(items) && items.length > 0) {
-            const itemsToInsert = items.map((item: any) => ({
-                po_id: po.id,
-                item_id: item.item_id,
-                quantity_ordered: item.quantity_ordered,
-                unit_cost: item.unit_cost,
-                quantity_received: 0
-            }))
-
-            const { error: itemsError } = await supabase
-                .from('inventory_purchase_order_items')
-                .insert(itemsToInsert)
-
-            if (itemsError) {
-                console.error('Error creating PO items:', itemsError)
-                
-                await supabase.from('inventory_purchase_orders').delete().eq('id', po.id)
-                return NextResponse.json(
-                    { success: false, error: 'Gagal menambahkan item ke Purchase Order. PO dibatalkan, silakan coba lagi.' },
-                    { status: 500 }
-                )
-            }
+        const { data: po, error } = await supabase.rpc('save_order', {
+            p_order: null, p_actor: ctx.userId, p_data: body,
+        })
+        if (error) {
+            console.error('Purchase order creation failed', error.code)
+            return NextResponse.json({ error: 'Check the PO number, supplier, date and items.' }, { status: 400 })
         }
 
         return NextResponse.json({

@@ -1,30 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-
-if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('Missing Supabase credentials for rooms API:', { 
-    url: !!supabaseUrl, 
-    serviceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  })
-}
-
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
 export async function GET(request: NextRequest) {
   try {
-    console.log('Rooms API - GET called')
-    console.log('Supabase URL:', supabaseUrl)
-    console.log('Service key present:', !!supabaseServiceKey)
-    
+
+    const ctx = await getServerUserContext(request)
+    if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!hasPermission(ctx, 'rooms', 'occupancy', 'dashboard', 'guests')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const { searchParams } = new URL(request.url)
     const search = searchParams.get('search')
     const status = searchParams.get('status')
@@ -41,7 +23,8 @@ export async function GET(request: NextRequest) {
       .order('number', { ascending: true })
 
     if (search) {
-      query = query.or(`number.ilike.%${search}%,type.ilike.%${search}%`)
+      const term = search.replace(/[^\p{L}\p{N} -]/gu, '').slice(0, 80)
+      if (term) query = query.or(`number.ilike.%${term}%,type.ilike.%${term}%`)
     }
 
     if (status && status !== 'all') {
@@ -57,13 +40,13 @@ export async function GET(request: NextRequest) {
     }
 
     if (availability && availability !== 'all') {
-      const availableStatuses = ['available', 'clean']
+      const availableStatuses = ['available']
       if (availability === 'available') {
         query = query.in('status', availableStatuses)
       } else if (availability === 'occupied') {
         query = query.eq('status', 'occupied')
       } else if (availability === 'maintenance') {
-        query = query.in('status', ['maintenance', 'out-of-order'])
+        query = query.in('status', ['maintenance', 'out_of_order'])
       }
     }
 
@@ -150,13 +133,8 @@ export async function POST(request: NextRequest) {
         type: body.type,
         floor: body.floor || 1,
         base_price: body.base_price || 0,
-        max_occupancy: body.max_occupancy || 2,
         status: body.status || 'available',
-        amenities: body.amenities || [],
-        description: body.description || null,
-        custom_type_id: body.custom_type_id || null,
         images: body.images || [],
-        notes: body.notes || null,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       }])
@@ -207,13 +185,8 @@ export async function PUT(request: NextRequest) {
         type: body.type,
         floor: body.floor,
         base_price: body.base_price,
-        max_occupancy: body.max_occupancy,
         status: body.status,
-        amenities: body.amenities,
-        description: body.description,
-        custom_type_id: body.custom_type_id,
         images: body.images,
-        notes: body.notes,
         updated_at: new Date().toISOString()
       })
       .eq('id', body.id)

@@ -1,23 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
+import { serviceClient as supabase, getServerUserContext, hasPermission } from '@/lib/auth/server-permissions'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-
-if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('Missing Supabase credentials for expenses API:', { 
-    url: !!supabaseUrl, 
-    serviceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  })
-}
-
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
 
 export async function GET(request: NextRequest) {
   try {
@@ -95,7 +78,7 @@ export async function POST(request: NextRequest) {
       }, { status: 400 })
     }
 
-    if (amount <= 0) {
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return NextResponse.json({ 
         error: 'Amount must be greater than 0' 
       }, { status: 400 })
@@ -103,12 +86,12 @@ export async function POST(request: NextRequest) {
 
     const expenseData = {
       description,
-      amount: parseFloat(amount),
+      amount: Number(amount),
       category,
       subcategory,
       payment_method,
-      receipt_url,
-      supplier,
+      receipt_number: receipt_url || null,
+      vendor: supplier || null,
       expense_date: date,
       status,
       notes,
@@ -152,9 +135,16 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Expense ID is required' }, { status: 400 })
     }
 
-    const allowed = ['description', 'amount', 'category', 'subcategory', 'payment_method', 'receipt_url', 'supplier', 'expense_date', 'status', 'notes', 'recurring', 'recurring_period']
+    const allowed = ['description', 'amount', 'category', 'subcategory', 'payment_method', 'receipt_number', 'vendor', 'expense_date', 'status', 'notes', 'recurring', 'recurring_period']
     const updateData = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)))
 
+    if (body.date !== undefined) updateData.expense_date = body.date
+    if (body.receipt_url !== undefined) updateData.receipt_number = body.receipt_url || null
+    if (body.supplier !== undefined) updateData.vendor = body.supplier || null
+    if (body.recurring === false) updateData.recurring_period = null
+    if (body.amount !== undefined && (!Number.isFinite(Number(body.amount)) || Number(body.amount) <= 0)) {
+      return NextResponse.json({ error: 'Enter a positive amount' }, { status: 400 })
+    }
     updateData.updated_at = new Date().toISOString()
 
     const { data, error } = await supabase

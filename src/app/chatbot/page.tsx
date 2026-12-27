@@ -1,24 +1,29 @@
 'use client';
 
-import { useChat } from 'ai/react';
-import { useRef, useEffect, useState, useMemo } from 'react';
+import { useChat, type LegacyInput } from '@/lib/use-legacy-chat';
+import type { User } from '@supabase/supabase-js';
+import { generateUUID } from '@/lib/utils';
+import { z } from 'zod';
+import { useCallback, useRef, useEffect, useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { RoomCard } from '@/components/chatbot/RoomCard';
 import { BookingConfirmation } from '@/components/chatbot/BookingConfirmation';
-import { ChatHistorySidebar } from '@/components/chatbot/ChatHistorySidebar';
+import { ChatHistorySidebar, type ChatHistoryItem } from '@/components/chatbot/ChatHistorySidebar';
 import { MarkdownMessage } from '@/components/chatbot/MarkdownMessage';
 import { InteractiveBookingCard } from '@/components/chatbot/InteractiveBookingCard';
 import { DateSelectionCard } from '@/components/chatbot/DateSelectionCard';
 import { PaymentOptionsCard } from '@/components/chatbot/PaymentOptionsCard';
 import { LoginPromptCard } from '@/components/chatbot/LoginPromptCard';
 
+import { BookingQuoteCard, parseBookingQuote } from '@/components/chatbot/BookingQuoteCard';
 import { useTheme } from 'next-themes';
 import { createClient } from '@/lib/supabase/client';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { LogIn, UserPlus, LayoutDashboard, History, PanelLeft, Sparkles } from 'lucide-react';
+import { LayoutDashboard, History, PanelLeft, Moon, Sun, CalendarCheck, BedDouble, ConciergeBell, BadgeDollarSign, ChevronRight } from 'lucide-react';
+import { useBranding } from '@/lib/hooks/useBranding';
 import { useSidebar } from '@/components/ui/sidebar';
-import { toLocalDateString } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
 interface Room {
@@ -37,9 +42,9 @@ type ParsedChatbotError = {
 function parseChatbotError(raw: string): ParsedChatbotError {
   const msg = raw.toLowerCase();
 
-  
-  
-  
+
+
+
   if (
     msg.includes('high demand') ||
     msg.includes('experiencing high demand') ||
@@ -50,7 +55,7 @@ function parseChatbotError(raw: string): ParsedChatbotError {
   ) {
     return {
       title: 'AI is busy (high demand)',
-      description: 'Gemini server is under heavy load. Wait 10–30 seconds and try sending again. If it persists, switch to Gemini 2.5 Pro in the model selector above.',
+      description: 'Please wait a moment and try again. If you requested a booking, check your reservations first.',
       isKnown: true,
     };
   }
@@ -63,10 +68,10 @@ function parseChatbotError(raw: string): ParsedChatbotError {
     };
   }
 
-  if (msg.includes('api key') || msg.includes('llm api key missing') || msg.includes('konfigurasi server')) {
+  if (msg.includes('api key') || msg.includes('llm api key missing') || msg.includes('konfigurasi server') || msg.includes('konfigurasi ai') || msg.includes('pengaturan hotel')) {
     return {
-      title: 'Gemini API key not configured',
-      description: 'The server is not configured. Add the GOOGLE_GENERATIVE_AI_API_KEY env var in .env.local or Vercel Settings.',
+      title: 'Chat is temporarily unavailable',
+      description: 'Please contact reception for help with your reservation.',
       isKnown: true,
     };
   }
@@ -94,6 +99,22 @@ function parseChatbotError(raw: string): ParsedChatbotError {
   };
 }
 
+const dateFields = z.object({
+  checkIn: z.string().date().or(z.literal('')).default(''),
+  checkOut: z.string().date().or(z.literal('')).default(''),
+  adults: z.number().int().positive().default(1),
+  children: z.number().int().nonnegative().default(0),
+});
+const contactFields = z.object({
+  guestName: z.string().optional(),
+  guestEmail: z.string().optional(),
+  guestPhone: z.string().optional(),
+});
+const paymentFields = z.object({ totalAmount: z.number().nonnegative() });
+const loginFields = z.object({ reason: z.string().optional() });
+type DateFields = z.infer<typeof dateFields>
+type ContactFields = z.infer<typeof contactFields>
+
 interface BookingData {
   room: Room;
   checkIn: string;
@@ -103,63 +124,91 @@ interface BookingData {
   guestPhone: string;
 }
 
-const MODEL_OPTIONS = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', hint: 'Default · fast & economical · $0.30/$2.50 per 1M tokens', accent: 'text-blue-600 dark:text-blue-400' },
-  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', hint: 'Smarter for complex reasoning · $1.25/$10 per 1M tokens', accent: 'text-indigo-600 dark:text-indigo-400' },
-] as const;
+const parseJSONFromMessage = <Schema extends z.ZodTypeAny,>(content: string, marker: string, schema: Schema): z.output<Schema> | null => {
+  try {
+    const regex = new RegExp(`${marker}:\\s*(\\{[\\s\\S]*?\\})(?=\\n|$)`);
+    const match = content.match(regex);
+    if (match && match[1]) {
+      return schema.parse(JSON.parse(match[1]));
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
 
-type ModelId = typeof MODEL_OPTIONS[number]['id'];
+const cleanMessageContent = (content: string): string => {
+  let cleanContent = content;
+  cleanContent = cleanContent.replace(/ROOM_CARDS_JSON:\s*\{[\s\S]*?\}/g, '');
+  cleanContent = cleanContent.replace(/\{\s*"(id|rooms)"[\s\S]*?\}\s*(?=\n|$)/g, '');
+  cleanContent = cleanContent.replace(/\[\s*\{[\s\S]*?\}\s*\]/g, '');
+  cleanContent = cleanContent.replace(/\{\s*"id":\s*"[^}]*$/g, '');
+  cleanContent = cleanContent.replace(/,\s*\{[\s\S]*$/g, '');
+
+  cleanContent = cleanContent.replace(/\]\}/g, '');
+  cleanContent = cleanContent.replace(/^\s*\}\s*$/gm, '');
+
+  cleanContent = cleanContent.replace(/UPDATE_TRACKER_JSON:\s*\{[\s\S]*?\}/g, '');
+  cleanContent = cleanContent.replace(/SHOW_GUEST_FORM_JSON:\s*\{[\s\S]*?\}/g, '');
+  cleanContent = cleanContent.replace(/SHOW_LOGIN_PROMPT_JSON:\s*\{[\s\S]*?\}/g, '');
+  cleanContent = cleanContent.replace(/SHOW_DATE_SELECTOR_JSON:\s*\{[\s\S]*?\}/g, '');
+  cleanContent = cleanContent.replace(/SHOW_PAYMENT_OPTIONS_JSON:\s*\{[\s\S]*?\}/g, '');
+
+  cleanContent = cleanContent.replace(/\n{3,}/g, '\n\n').trim();
+  return cleanContent;
+};
+
+const getParsedMessage = (content: string) => {
+  return {
+    cleaned: cleanMessageContent(content),
+    guestForm: parseJSONFromMessage(content, 'SHOW_GUEST_FORM_JSON', contactFields),
+    dateSelector: parseJSONFromMessage(content, 'SHOW_DATE_SELECTOR_JSON', dateFields),
+    paymentOptions: parseJSONFromMessage(content, 'SHOW_PAYMENT_OPTIONS_JSON', paymentFields),
+    loginPrompt: parseJSONFromMessage(content, 'SHOW_LOGIN_PROMPT_JSON', loginFields),
+  };
+};
 
 export default function ChatbotPage() {
   const [mounted, setMounted] = useState(false);
   const [showBooking, setShowBooking] = useState<BookingData | null>(null);
-  const [selectedDates, setSelectedDates] = useState({ checkIn: '', checkOut: '' });
-  const [sessionId] = useState(() => `session-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`);
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<ModelId>('gemini-2.5-flash');
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const saved = window.localStorage.getItem('staymanager:chatbot:model') as ModelId | null;
-    if (saved && MODEL_OPTIONS.some((m) => m.id === saved)) {
-      setSelectedModel(saved);
-    } else if (saved) {
-      window.localStorage.removeItem('staymanager:chatbot:model');
-    }
-  }, []);
   const [currentChatId, setCurrentChatId] = useState<string | null>(null);
-  const [chatHistory, setChatHistory] = useState<any[]>([]);
+  const [chatHistory, setChatHistory] = useState<ChatHistoryItem[]>([]);
   const [showHistory, setShowHistory] = useState(false);
-  const [initialMessages, setInitialMessages] = useState<any[]>([]);
+  const [initialMessages, setInitialMessages] = useState<LegacyInput[]>([]);
   const { theme, setTheme } = useTheme();
   const supabase = useMemo(() => createClient(), []);
   const { toggleSidebar } = useSidebar();
 
-  const messagesRef = useRef<any[]>([]);
-  const currentChatIdRef = useRef<string | null>(null);
-  const userRef = useRef<any>(null);
+  const loadChatHistory = useCallback(async (userId: string) => {
+    try {
+      const { data, error } = await supabase
+        .from('Chat')
+        .select('*')
+        .eq('user_id', userId)
+        .order('updated_at', { ascending: false });
 
-  const chatBody = useMemo(
-    () => ({
-      model: selectedModel,
-      userContext: user
-        ? {
-            isLoggedIn: true,
-            fullName: (user.user_metadata?.full_name as string | undefined) || '',
-            email: user.email || '',
-            phone: (user.user_metadata?.phone as string | undefined) || '',
-          }
-        : { isLoggedIn: false },
-    }),
-    [selectedModel, user],
-  );
+      if (error) {
+        console.error('Supabase error details:', error);
+        throw error;
+      }
+
+      setChatHistory(data || []);
+    } catch (error) {
+      console.error('Error loading chat history:', error);
+    }
+  }, [supabase]);
+
+  const currentChatIdRef = useRef<string | null>(null);
+  const userRef = useRef<User | null>(null);
 
   const { messages, input, handleInputChange, handleSubmit: rawHandleSubmit, isLoading, append: rawAppend, stop, reload } = useChat({
     api: '/api/chat',
     maxSteps: 1,
     initialMessages: initialMessages.length > 0 ? initialMessages : undefined,
-    body: chatBody,
+    body: {},
     experimental_throttle: 50,
     onError: (error) => {
       const raw = error?.message || '';
@@ -169,7 +218,7 @@ export default function ChatbotPage() {
       } else {
         console.error('[useChat onError]', error);
       }
-      const toastId = `chatbot-error-${parsed.title}`; 
+      const toastId = `chatbot-error-${parsed.title}`;
       toast.error(parsed.title, {
         id: toastId,
         description: parsed.description,
@@ -181,11 +230,11 @@ export default function ChatbotPage() {
         console.warn('[useChat onResponse] non-OK response:', response.status, response.statusText);
       }
     },
-    onFinish: (message) => {
+    onFinish: (message, finalMessages) => {
       const text = (message?.content || '').trim();
       const hasTools = !!(message?.toolInvocations && message.toolInvocations.length > 0);
       if (!text && !hasTools) {
-        console.warn('[useChat onFinish] empty assistant reply', message);
+        console.warn('[useChat onFinish] empty assistant reply');
         toast.warning('Empty reply', {
           description: 'The AI did not send a response. Try resending the message or check your connection.',
           duration: 6000,
@@ -193,26 +242,32 @@ export default function ChatbotPage() {
       }
       const u = userRef.current;
       if (!u) return;
-      const msgs = messagesRef.current;
+      const msgs = finalMessages;
       if (!msgs || msgs.length === 0) return;
       (async () => {
         try {
           const chatId =
             currentChatIdRef.current ||
-            (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
-          await supabase.from('Chat').upsert({ id: chatId, user_id: u.id, messages: msgs });
+            generateUUID();
+          const { data, error } = await supabase.from('Chat')
+            .upsert({ id: chatId, user_id: u.id, messages: msgs })
+            .select('id,created_at,updated_at').single();
+          if (error) throw error;
+          if (userRef.current?.id !== u.id) return;
+          setChatHistory(previous => [{ ...data, messages: msgs }, ...previous.filter(chat => chat.id !== chatId)]);
           if (!currentChatIdRef.current) {
             currentChatIdRef.current = chatId;
             setCurrentChatId(chatId);
           }
         } catch (error) {
           console.error('Error saving chat:', error);
+          toast.error('Conversation could not be saved.');
         }
       })();
     },
   });
 
-  const handleSubmit = (e?: any) => {
+  const handleSubmit = (e?: { preventDefault: () => void }) => {
     requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
     return rawHandleSubmit(e);
   };
@@ -222,9 +277,6 @@ export default function ChatbotPage() {
   };
 
   useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
-  useEffect(() => {
     currentChatIdRef.current = currentChatId;
   }, [currentChatId]);
   useEffect(() => {
@@ -232,6 +284,7 @@ export default function ChatbotPage() {
   }, [user]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const { branding } = useBranding();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -260,7 +313,7 @@ export default function ChatbotPage() {
     };
 
     loadChatFromUrl();
-  }, []);
+  }, [initialMessages.length, supabase]);
 
   useEffect(() => {
     setMounted(true);
@@ -283,9 +336,9 @@ export default function ChatbotPage() {
             .select(`
               role:roles(name)
             `)
-            .eq('user_id', verifiedUser.id);
+            .eq('user_id', verifiedUser.id).returns<{ role: { name: string } }[]>();
 
-          const hasGuestRole = userRoles?.some((ur: any) => ur.role.name === 'guest');
+          const hasGuestRole = userRoles?.some((ur) => ur.role?.name === 'guest');
           const isGuestOnly = hasGuestRole && userRoles?.length === 1;
 
           setUserRole(isGuestOnly ? 'guest' : 'staff');
@@ -298,7 +351,7 @@ export default function ChatbotPage() {
     };
     checkUser();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         setUser(null);
         setChatHistory([]);
@@ -308,24 +361,27 @@ export default function ChatbotPage() {
 
       if (session?.user) {
         setUser(session.user);
-        loadChatHistory(session.user.id);
+        const userId = session.user.id;
+        setTimeout(async () => {
+          loadChatHistory(userId);
 
-        const { data: userRoles } = await supabase
-          .from('user_roles')
-          .select(`
-            role:roles(name)
-          `)
-          .eq('user_id', session.user.id);
+          const { data: userRoles } = await supabase
+            .from('user_roles')
+            .select(`
+              role:roles(name)
+            `)
+            .eq('user_id', userId).returns<{ role: { name: string } }[]>();
 
-        const hasGuestRole = userRoles?.some((ur: any) => ur.role.name === 'guest');
-        const isGuestOnly = hasGuestRole && userRoles?.length === 1;
+          const hasGuestRole = userRoles?.some((ur) => ur.role?.name === 'guest');
+          const isGuestOnly = hasGuestRole && userRoles?.length === 1;
 
-        setUserRole(isGuestOnly ? 'guest' : 'staff');
+          setUserRole(isGuestOnly ? 'guest' : 'staff');
+        }, 0);
       }
     });
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [loadChatHistory, supabase]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -357,7 +413,7 @@ export default function ChatbotPage() {
     }
   }, [input]);
 
-  const handleBookRoom = (room: Room) => {
+  const handleBookRoom = (room: Room, checkIn: string, checkOut: string) => {
     if (!user) {
       if (confirm('You need to be logged in to make a reservation. Log in now?')) {
         window.location.href = `/login?returnUrl=${encodeURIComponent('/chatbot')}`;
@@ -365,13 +421,12 @@ export default function ChatbotPage() {
       return;
     }
 
-    
-    
+
+
     setShowBooking({
       room,
-      checkIn: selectedDates.checkIn || toLocalDateString(new Date()),
-      checkOut: selectedDates.checkOut || toLocalDateString(new Date(Date.now() + 86400000)),
-      guestName: (user.user_metadata?.full_name as string) || '',
+      checkIn, checkOut,
+            guestName: (user.user_metadata?.full_name as string) || '',
       guestEmail: user.email || '',
       guestPhone: (user.user_metadata?.phone as string) || '',
     });
@@ -396,25 +451,29 @@ export default function ChatbotPage() {
     })();
   };
 
-  const handleConfirmBooking = async (guest: { guestName: string; guestEmail: string; guestPhone: string }) => {
+    const handleConfirmBooking = async (guest: { guestName: string; guestEmail: string; guestPhone: string; adults: number; children: number; breakfastIncluded: boolean }) => {
     if (!showBooking) return;
 
-    
+
     const nights = Math.max(
       1,
       Math.round(
         (new Date(showBooking.checkOut).getTime() - new Date(showBooking.checkIn).getTime()) / 86400000
       )
     );
-    const totalAmount = showBooking.room.base_price * nights;
+        const totalAmount = (showBooking.room.base_price + (guest.breakfastIncluded ? (guest.adults + guest.children) * 50000 : 0)) * nights;
 
     const bookingDetails = `I would like to confirm my booking:
 Room: ${showBooking.room.type} (${showBooking.room.number})
+Room ID: ${showBooking.room.id}
 Check-in: ${showBooking.checkIn}
 Check-out: ${showBooking.checkOut}
 Guest: ${guest.guestName}
 Email: ${guest.guestEmail}
 Phone: ${guest.guestPhone}
+Adults: ${guest.adults}
+Children: ${guest.children}
+Breakfast for all guests: ${guest.breakfastIncluded ? 'Yes' : 'No'}
 Total: ${new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).format(totalAmount)} (${nights} night${nights > 1 ? 's' : ''})`;
 
     setShowBooking(null);
@@ -425,65 +484,20 @@ Total: ${new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).
     });
   };
 
-  const parseRoomsFromMessage = (content: string): Room[] | null => {
-    try {
-      const jsonMatch = content.match(/\{[\s\S]*"rooms"[\s\S]*\}/);
-      if (jsonMatch) {
-        const data = JSON.parse(jsonMatch[0]);
-        return data.rooms;
-      }
-    } catch (e) {
-      return null;
+  const extractRoomsFromToolInvocations = (msg: LegacyInput) => {
+    if (!Array.isArray(msg.toolInvocations)) return null;
+    for (const call of msg.toolInvocations) {
+      if (call.toolName !== 'cekKetersediaan') continue;
+      const dates = dateFields.safeParse(call.args);
+      const result = call.result as { status?: string; rooms?: Room[] } | undefined;
+      if (!dates.success || result?.status !== 'available' || !Array.isArray(result.rooms) || !result.rooms.length) continue;
+      const { checkIn, checkOut } = dates.data;
+      if (checkIn && checkOut > checkIn) return { rooms: result.rooms, checkIn, checkOut };
     }
     return null;
   };
 
-  const extractRoomsFromToolInvocations = (msg: any): Room[] | null => {
-    if (!msg?.toolInvocations || !Array.isArray(msg.toolInvocations)) return null;
-    for (const inv of msg.toolInvocations) {
-      if (inv?.toolName !== 'cekKetersediaan') continue;
-      if (!('result' in inv) || !inv.result) continue;
-      const result = inv.result as Record<string, unknown>;
-      if (result.status === 'available' && Array.isArray(result.rooms) && result.rooms.length > 0) {
-        return result.rooms as Room[];
-      }
-    }
-    return null;
-  };
-
-  const parseJSONFromMessage = (content: string, marker: string): any | null => {
-    try {
-      const regex = new RegExp(`${marker}:\\s*(\\{[\\s\\S]*?\\})(?=\\n|$)`);
-      const match = content.match(regex);
-      if (match && match[1]) {
-        return JSON.parse(match[1]);
-      }
-    } catch (e) {
-      return null;
-    }
-    return null;
-  };
-
-  useEffect(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m.toolInvocations) {
-        const toolCall = m.toolInvocations.find(t => t.toolName === 'cekKetersediaan');
-        if (toolCall && 'args' in toolCall) {
-          const args = toolCall.args as any;
-          if (args.checkIn && args.checkOut) {
-            setSelectedDates({
-              checkIn: args.checkIn,
-              checkOut: args.checkOut
-            });
-            break;
-          }
-        }
-      }
-    }
-  }, [messages]);
-
-  const handleGuestInfoUpdate = async (info: any) => {
+  const handleGuestInfoUpdate = async (info: ContactFields) => {
     await append({
       role: 'user',
       content: `Here are my details:
@@ -493,7 +507,7 @@ Phone: ${info.guestPhone}`
     });
   };
 
-  const handleDateUpdate = async (data: any) => {
+  const handleDateUpdate = async (data: DateFields) => {
     if (data.checkIn && data.checkOut) {
       await append({
         role: 'user',
@@ -509,90 +523,10 @@ Phone: ${info.guestPhone}`
     });
   };
 
-  const cleanMessageContent = (content: string): string => {
-    let cleanContent = content;
-    cleanContent = cleanContent.replace(/ROOM_CARDS_JSON:\s*\{[\s\S]*?\}/g, '');
-    cleanContent = cleanContent.replace(/\{\s*"(id|rooms)"[\s\S]*?\}\s*(?=\n|$)/g, '');
-    cleanContent = cleanContent.replace(/\[\s*\{[\s\S]*?\}\s*\]/g, '');
-    cleanContent = cleanContent.replace(/\{\s*"id":\s*"[^}]*$/g, ''); 
-    cleanContent = cleanContent.replace(/,\s*\{[\s\S]*$/g, '');
+  const parsedMessages = useMemo(() => messages.map(message => getParsedMessage(message.content)), [messages]);
 
-    cleanContent = cleanContent.replace(/\]\}/g, '');
-    cleanContent = cleanContent.replace(/^\s*\}\s*$/gm, '');
-
-    cleanContent = cleanContent.replace(/UPDATE_TRACKER_JSON:\s*\{[\s\S]*?\}/g, '');
-    cleanContent = cleanContent.replace(/SHOW_GUEST_FORM_JSON:\s*\{[\s\S]*?\}/g, '');
-    cleanContent = cleanContent.replace(/SHOW_LOGIN_PROMPT_JSON:\s*\{[\s\S]*?\}/g, '');
-    cleanContent = cleanContent.replace(/SHOW_DATE_SELECTOR_JSON:\s*\{[\s\S]*?\}/g, '');
-    cleanContent = cleanContent.replace(/SHOW_PAYMENT_OPTIONS_JSON:\s*\{[\s\S]*?\}/g, '');
-
-    cleanContent = cleanContent.replace(/\n{3,}/g, '\n\n').trim();
-    return cleanContent;
-  };
-
-  
-  
-  
-  const messageParseCacheRef = useRef(new Map<string, {
-    cleaned: string;
-    roomsFromContent: Room[] | null;
-    guestForm: any;
-    dateSelector: any;
-    paymentOptions: any;
-    loginPrompt: any;
-  }>());
-
-  const getParsedMessage = (content: string) => {
-    const cache = messageParseCacheRef.current;
-    const hit = cache.get(content);
-    if (hit) return hit;
-    const parsed = {
-      cleaned: cleanMessageContent(content),
-      roomsFromContent: parseRoomsFromMessage(content),
-      guestForm: parseJSONFromMessage(content, 'SHOW_GUEST_FORM_JSON'),
-      dateSelector: parseJSONFromMessage(content, 'SHOW_DATE_SELECTOR_JSON'),
-      paymentOptions: parseJSONFromMessage(content, 'SHOW_PAYMENT_OPTIONS_JSON'),
-      loginPrompt: parseJSONFromMessage(content, 'SHOW_LOGIN_PROMPT_JSON'),
-    };
-    if (cache.size > 300) cache.clear();
-    cache.set(content, parsed);
-    return parsed;
-  };
-
-  const loadChatHistory = async (userId: string) => {
-    try {
-      const { data, error } = await supabase
-        .from('Chat')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        console.error('Supabase error details:', error);
-        throw error;
-      }
-
-      setChatHistory(data || []);
-    } catch (error) {
-      console.error('Error loading chat history:', error);
-    }
-  };
-
-  const handleSelectChat = async (chatId: string) => {
-    try {
-      const { data, error } = await supabase
-        .from('Chat')
-        .select('*')
-        .eq('id', chatId)
-        .single();
-
-      if (error) throw error;
-
-      setCurrentChatId(chatId);
-      window.location.href = `/chatbot?chat=${chatId}`;
-    } catch (error) {
-      console.error('Error loading chat:', error);
-    }
+  const handleSelectChat = (chatId: string) => {
+    window.location.href = `/chatbot?chat=${encodeURIComponent(chatId)}`;
   };
 
   const handleNewChat = () => {
@@ -626,214 +560,89 @@ Phone: ${info.guestPhone}`
   if (!mounted) return null;
 
   return (
-    <div className="flex flex-col h-screen bg-gray-50 dark:bg-[#0a0a0a] text-gray-800 dark:text-gray-100">
-
-      
-      <header className="bg-white/80 dark:bg-[#111111]/95 backdrop-blur-lg border-b border-gray-200 dark:border-gray-800 px-6 py-4 shadow-sm sticky top-0 z-10">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={toggleSidebar}
-              className="bg-blue-600 p-2.5 rounded-xl shadow-sm hover:bg-blue-700 transition-colors cursor-pointer group"
-              title="Toggle Sidebar"
-            >
-              <PanelLeft className="w-6 h-6 text-white group-hover:opacity-90" />
-            </button>
-            <div>
-              <h1 className="text-xl font-bold text-gray-900 dark:text-white">
-                StayManager AI Concierge
-              </h1>
-              <p className="text-xs text-gray-500 dark:text-gray-300">
-                Professional Hotel Assistant • Available 24/7
-              </p>
-            </div>
+    <div className="-m-4 flex h-dvh min-w-0 flex-col bg-slate-50 text-slate-950 dark:bg-background dark:text-foreground">
+      <header className="shrink-0 border-b bg-card px-3 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center gap-2 sm:gap-4">
+          <Button variant="outline" size="icon" onClick={toggleSidebar} aria-label="Toggle sidebar" className="size-9 shrink-0">
+            <PanelLeft className="size-4" />
+          </Button>
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-sm font-semibold sm:text-lg">{branding.brandName}</h1>
+            <p className="truncate text-xs text-slate-600 dark:text-slate-300">AI concierge</p>
           </div>
-
-          <div className="flex items-center gap-3">
-            
-            {user && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowHistory(!showHistory)}
-                className="gap-2 border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-950"
-              >
-                <History className="h-4 w-4" />
-                <span className="hidden sm:inline">History</span>
+          <span role="status" className="hidden items-center gap-2 text-xs sm:flex">
+            <span className={cn("size-2 rounded-full", isLoading ? "bg-amber-500" : "bg-emerald-600")} />
+            {isLoading ? 'Typing…' : 'Online'}
+          </span>
+          {user && (
+            <Button variant="outline" size="sm" onClick={() => setShowHistory(true)} aria-label="Chat history" className="gap-2 px-2">
+              <History className="size-4" /><span className="hidden sm:inline">History</span>
+            </Button>
+          )}
+          {authChecked && (user ? userRole === 'staff' && (
+            <Button asChild size="sm" className="gap-2 px-2">
+              <Link href="/dashboard" aria-label="Dashboard"><LayoutDashboard className="size-4"/><span className="hidden sm:inline">Dashboard</span></Link>
+            </Button>
+          ) : (
+            <>
+              <Button asChild size="sm" variant="ghost" className="px-1.5 sm:px-3">
+                <Link href="/login">Login</Link>
               </Button>
-            )}
-
-            
-            <div
-              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground select-none"
-              title="AI model in use"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">
-                Powered by{' '}
-                <span className="font-medium text-gray-700 dark:text-gray-300">
-                  {MODEL_OPTIONS.find((m) => m.id === selectedModel)?.label ?? 'Gemini'}
-                </span>
-              </span>
-              <span className="md:hidden font-medium text-gray-700 dark:text-gray-300">
-                {MODEL_OPTIONS.find((m) => m.id === selectedModel)?.label ?? 'Gemini'}
-              </span>
-            </div>
-
-            
-            {!authChecked ? null : user ? (
-              userRole === 'staff' ? (
-                <Link href="/dashboard">
-                  <Button
-                    variant="default"
-                    size="sm"
-                    className="bg-blue-600 hover:bg-blue-700 text-white gap-2"
-                  >
-                    <LayoutDashboard className="h-4 w-4" />
-                    Dashboard
-                  </Button>
-                </Link>
-              ) : null
-            ) : (
-              <>
-                <Link href="/login">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="gap-2 border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-950"
-                  >
-                    <LogIn className="h-4 w-4" />
-                    Login
-                  </Button>
-                </Link>
-                <Link href="/signup">
-                  <Button
-                    variant="default"
-                    size="sm"
-                    className="bg-blue-600 hover:bg-blue-700 text-white gap-2"
-                  >
-                    <UserPlus className="h-4 w-4" />
-                    Sign Up
-                  </Button>
-                </Link>
-              </>
-            )}
-
-            
-            <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium ${isLoading
-              ? 'bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300'
-              : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300'
-              }`}>
-              <div className={`w-2 h-2 rounded-full ${isLoading ? 'bg-yellow-500 animate-pulse' : 'bg-green-500'}`} />
-              {isLoading ? 'Typing...' : 'Online'}
-            </div>
-
-            
-            <button
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              className="p-2 rounded-lg bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
-              aria-label="Toggle theme"
-            >
-              {theme === 'dark' ? (
-                <svg className="w-5 h-5 text-yellow-500" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M10 2a1 1 0 011 1v1a1 1 0 11-2 0V3a1 1 0 011-1zm4 8a4 4 0 11-8 0 4 4 0 018 0zm-.464 4.95l.707.707a1 1 0 001.414-1.414l-.707-.707a1 1 0 00-1.414 1.414zm2.12-10.607a1 1 0 010 1.414l-.706.707a1 1 0 11-1.414-1.414l.707-.707a1 1 0 011.414 0zM17 11a1 1 0 100-2h-1a1 1 0 100 2h1zm-7 4a1 1 0 011 1v1a1 1 0 11-2 0v-1a1 1 0 011-1zM5.05 6.464A1 1 0 106.465 5.05l-.708-.707a1 1 0 00-1.414 1.414l.707.707zm1.414 8.486l-.707.707a1 1 0 01-1.414-1.414l.707-.707a1 1 0 011.414 1.414zM4 11a1 1 0 100-2H3a1 1 0 000 2h1z" clipRule="evenodd" />
-                </svg>
-              ) : (
-                <svg className="w-5 h-5 text-gray-700" fill="currentColor" viewBox="0 0 20 20">
-                  <path d="M17.293 13.293A8 8 0 016.707 2.707a8.001 8.001 0 1010.586 10.586z" />
-                </svg>
-              )
-              }
-            </button>
-          </div>
+              <Button asChild size="sm" className="px-2 sm:px-4">
+                <Link href="/signup">Sign Up</Link>
+              </Button>
+            </>
+          ))}
+          <Button variant="ghost" size="icon" className="size-9 shrink-0" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <Sun className="size-4"/> : <Moon className="size-4"/>}
+          </Button>
         </div>
       </header>
-
-      
       {authChecked && !user && (
-        <div className="bg-blue-600 dark:bg-blue-700 text-white px-6 py-3 shadow-sm">
-          <div className="max-w-6xl mx-auto flex items-center justify-center gap-3">
-            <svg className="w-5 h-5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
-            </svg>
-            <p className="text-sm font-medium">
-              <strong>Browsing as Guest</strong> — Log in to make reservations and save your conversation history
-            </p>
-          </div>
-        </div>
+        <p className="bg-blue-50 px-4 py-2 text-center text-xs leading-5 text-blue-900 dark:bg-blue-950 dark:text-blue-100">
+          <Link className="font-semibold underline underline-offset-2" href="/login">Log in</Link> to book a room and save your chats.
+        </p>
       )}
-
-      
-      <main className="flex-1 overflow-y-auto p-4 md:p-6 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+      <section aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:p-6 [overflow-wrap:anywhere]">
         <div className="max-w-4xl mx-auto space-y-6">
 
 
-          
+
           {messages.length === 0 && (
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
-              className="text-center py-12"
+              className="mx-auto max-w-xl py-5 text-center sm:py-14"
             >
-              <div className="bg-blue-600 dark:bg-blue-500 w-20 h-20 rounded-2xl mx-auto mb-6 flex items-center justify-center shadow-sm">
-                <svg className="w-10 h-10 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
-                </svg>
-              </div>
-              <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
-                Welcome to StayManager
-              </h2>
-              <p className="text-gray-600 dark:text-gray-300 mb-8 max-w-md mx-auto">
-                Your professional hotel concierge is here to assist you. I can help you check room availability, make reservations, and answer any questions about our hotel.
-              </p>
-
-              
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-2xl mx-auto">
+              <ConciergeBell className="mx-auto mb-4 size-12 text-blue-700 dark:text-blue-400" strokeWidth={1.5}/>
+              <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">How can we help?</h2>
+              <p className="mb-6 mt-2 text-sm text-slate-600 dark:text-slate-300">Ask about your stay or choose a service below.</p>
+              <div className="divide-y overflow-hidden rounded-2xl border bg-card text-card-foreground">
                 {[
-                  { icon: '🏨', text: 'Check Room Availability', prompt: 'Show me available rooms for tomorrow' },
-                  { icon: '💰', text: 'View Room Rates', prompt: 'What are your room rates?' },
-                  { icon: '📅', text: 'Make a Reservation', prompt: 'I want to book a room for next weekend' },
-                ].map((action, idx) => (
-                  <motion.button
-                    key={idx}
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: idx * 0.1 }}
-                    whileHover={{ scale: 1.05 }}
-                    whileTap={{ scale: 0.95 }}
-                    onClick={async () => {
-                      await append({
-                        role: 'user',
-                        content: action.prompt
-                      });
-                    }}
-                    className="bg-white dark:bg-[#1a1a1a] border-2 border-gray-200 dark:border-gray-700 rounded-xl p-4 hover:border-blue-500 dark:hover:border-blue-400 transition-all group"
+                  { icon: BedDouble, text: 'Check room availability', prompt: 'Show me available rooms for tomorrow' },
+                  { icon: BadgeDollarSign, text: 'View room rates', prompt: 'What are your room rates?' },
+                  { icon: CalendarCheck, text: 'Make a reservation', prompt: 'I want to book a room for next weekend' },
+                ].map(({ icon: Icon, text, prompt }) => (
+                  <button
+                    key={text}
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => append({ role: 'user', content: prompt })}
+                    className="flex w-full items-center gap-3 p-4 text-left text-sm font-medium hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 sm:p-5"
                   >
-                    <div className="text-3xl mb-2">{action.icon}</div>
-                    <div className="text-sm font-medium text-gray-700 dark:text-gray-200 group-hover:text-blue-600 dark:group-hover:text-blue-300">
-                      {action.text}
-                    </div>
-                  </motion.button>
+                    <Icon className="size-5 text-blue-700 dark:text-blue-400"/>
+                    {text}
+                    <ChevronRight className="ml-auto size-4 text-muted-foreground"/>
+                  </button>
                 ))}
               </div>
-
-              
               <motion.a
                 href="https://docs.google.com/forms/d/e/1FAIpQLSezJ-8p5Xux47lfWOiifdcQTzIIuk6rs0-ZJVfpx7FLPnl54A/viewform"
                 target="_blank"
                 rel="noopener noreferrer"
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.4 }}
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                className="mt-4 inline-flex items-center justify-center gap-2 px-5 py-3 bg-[#d8e2ff] dark:bg-[#1A468F]/30 border-2 border-[#1A468F]/20 dark:border-[#afc6ff]/20 rounded-xl text-sm font-medium text-[#002f6f] dark:text-[#afc6ff] hover:bg-[#c2d2ff] dark:hover:bg-[#1A468F]/40 hover:border-[#1A468F]/40 dark:hover:border-[#afc6ff]/40 transition-all max-w-md mx-auto"
+                className="mt-6 inline-block text-xs text-slate-600 underline underline-offset-4 dark:text-slate-300"
               >
-                <span className="text-lg">📋</span>
-                <span>Help with our thesis — fill out a 5-minute questionnaire</span>
-                <svg className="w-4 h-4 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                </svg>
+                Help with our thesis · 5-minute questionnaire
               </motion.a>
             </motion.div>
           )}
@@ -846,14 +655,11 @@ Phone: ${info.guestPhone}`
                 if (index > lastUserIdx) return null;
               }
               const prev = index > 0 ? messages[index - 1] : null;
-              const parsed = getParsedMessage(m.content);
-              const rooms = m.role === 'assistant'
-                ? (
-                    parsed.roomsFromContent ||
-                    extractRoomsFromToolInvocations(m) ||
-                    (prev?.role === 'assistant' ? extractRoomsFromToolInvocations(prev) : null)
-                  )
-                : null;
+              const bookingTool = (m.toolInvocations?.filter(t => t.toolName === 'createBooking' && 'result' in t) || []).slice(-1)[0] ?? (prev?.role === 'assistant' ? (prev.toolInvocations?.filter(t => t.toolName === 'createBooking' && 'result' in t) || []).slice(-1)[0] : undefined);
+              const bookingQuote = m.role === 'assistant' && bookingTool && 'result' in bookingTool ? parseBookingQuote(bookingTool.result) : null;
+              const parsed = parsedMessages[index];
+              const availability = m.role === 'assistant' ? (extractRoomsFromToolInvocations(m) || (prev?.role === 'assistant' ? extractRoomsFromToolInvocations(prev) : null)) : null;
+              const rooms = availability?.rooms ?? null;
               const rawGuestForm = m.role === 'assistant' ? parsed.guestForm : null;
               const dateSelector = m.role === 'assistant' ? parsed.dateSelector : null;
               const paymentOptions = m.role === 'assistant' ? parsed.paymentOptions : null;
@@ -871,7 +677,7 @@ Phone: ${info.guestPhone}`
 
               const hasActiveToolInvocations = m.toolInvocations?.some(tool => !('result' in tool));
               const hasCompletedToolInvocations = m.toolInvocations && m.toolInvocations.length > 0;
-              const hasInteractiveComponent = !!(rooms || guestForm || effectiveDateSelector || paymentOptions || loginPrompt);
+              const hasInteractiveComponent = !!(bookingQuote || rooms || guestForm || effectiveDateSelector || paymentOptions || loginPrompt);
               const cleanedContent = parsed.cleaned;
 
               const isTrulyEmpty =
@@ -896,8 +702,8 @@ Phone: ${info.guestPhone}`
                 return null;
               }
 
-              let fallbackContent = cleanedContent;
-              if (m.role === 'assistant' && !cleanedContent) {
+              let fallbackContent = bookingQuote ? 'Periksa rincian sebelum memesan.' : cleanedContent;
+              if (m.role === 'assistant' && !bookingQuote && !cleanedContent) {
                 if (rooms && rooms.length > 0) {
                   fallbackContent = 'Here are the available rooms:';
                 } else if (guestForm) {
@@ -921,14 +727,14 @@ Phone: ${info.guestPhone}`
                   className={`flex w-full ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div className={`max-w-[85%] md:max-w-[70%] ${m.role === 'assistant' ? 'w-full' : ''}`}>
-                    
+
                     <div
                       className={`p-4 rounded-2xl shadow-sm ${m.role === 'user'
                         ? 'bg-blue-600 text-white rounded-tr-none'
                         : 'bg-white dark:bg-[#1a1a1a] border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none'
                         }`}
                     >
-                      
+
                       {m.role === 'assistant' && (
                         <div className="flex items-center gap-2 mb-2">
                           <div className="w-6 h-6 bg-blue-600 rounded-full flex items-center justify-center">
@@ -940,7 +746,7 @@ Phone: ${info.guestPhone}`
                         </div>
                       )}
 
-                      
+
                       <div className="font-inter">
                         {m.role === 'user' ? (
                           <div className="text-sm leading-relaxed font-medium">{m.content}</div>
@@ -956,7 +762,8 @@ Phone: ${info.guestPhone}`
                         ) : null}
                       </div>
 
-                      
+{bookingQuote && <BookingQuoteCard booking={bookingQuote} disabled={isLoading || index !== messages.length - 1} onConfirm={(confirmation) => { void append({ role: 'user', content: confirmation }); }} />}
+
                       {m.toolInvocations?.map((tool) => {
                         if (!('result' in tool)) {
                           return (
@@ -978,7 +785,7 @@ Phone: ${info.guestPhone}`
                       })}
                     </div>
 
-                    
+
                     {rooms && rooms.length > 0 && (() => {
                       const groups = new Map<string, { rep: typeof rooms[number]; count: number }>();
                       for (const r of rooms) {
@@ -998,16 +805,14 @@ Phone: ${info.guestPhone}`
                               key={rep.type}
                               room={rep}
                               count={count}
-                              checkIn={selectedDates.checkIn || 'TBD'}
-                              checkOut={selectedDates.checkOut || 'TBD'}
-                              onBook={handleBookRoom}
-                            />
+                    checkIn={availability!.checkIn} checkOut={availability!.checkOut} onBook={(room) => handleBookRoom(room, availability!.checkIn, availability!.checkOut)}
+                                                />
                           ))}
                         </div>
                       );
                     })()}
 
-                    
+
                     {guestForm && (
                       <div className="mt-4 max-w-md">
                         <InteractiveBookingCard
@@ -1044,7 +849,7 @@ Phone: ${info.guestPhone}`
                       </div>
                     )}
 
-                    
+
                     {m.role === 'assistant' && index === messages.length - 1 && !isLoading && (
                       <button
                         type="button"
@@ -1064,7 +869,7 @@ Phone: ${info.guestPhone}`
             })}
           </AnimatePresence>
 
-          
+
           {isLoading && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
@@ -1085,25 +890,24 @@ Phone: ${info.guestPhone}`
 
           <div ref={messagesEndRef} />
         </div>
-      </main>
-
-      
-      <footer className="bg-white/80 dark:bg-[#111111]/95 backdrop-blur-lg border-t border-gray-200 dark:border-gray-800 p-4 md:p-6 sticky bottom-0 z-10">
+      </section>
+      <footer className="shrink-0 border-t bg-card px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-4">
         <form onSubmit={handleSubmit} className="max-w-4xl mx-auto">
           <div className="flex gap-3 items-end">
             <textarea
+              aria-label="Message"
               ref={textareaRef}
-              className="flex-1 px-5 py-4 bg-gray-50 dark:bg-[#1a1a1a] border-2 border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-gray-500 focus:border-transparent transition-all text-gray-800 dark:text-gray-200 placeholder-gray-400 dark:placeholder-gray-400 resize-none custom-scrollbar disabled:opacity-60 disabled:cursor-not-allowed"
+              className="min-w-0 flex-1 px-3 py-3 text-base sm:px-5 sm:py-4 bg-gray-50 dark:bg-[#1a1a1a] border-2 border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-gray-500 focus:border-transparent transition-all text-gray-800 dark:text-gray-200 placeholder-gray-400 dark:placeholder-gray-400 resize-none custom-scrollbar disabled:opacity-60 disabled:cursor-not-allowed"
               style={{ minHeight: '56px', maxHeight: '200px', overflowY: 'hidden' }}
               value={input}
               onChange={handleInputChange}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  handleSubmit(e as any);
+                  handleSubmit(e);
                 }
               }}
-              placeholder="Type your message... (Shift+Enter for new line)"
+              placeholder="Ask about your stay…"
               disabled={isLoading}
               rows={1}
             />
@@ -1113,7 +917,7 @@ Phone: ${info.guestPhone}`
                 whileTap={{ scale: 0.98 }}
                 type="button"
                 onClick={() => stop()}
-                className="bg-red-600 hover:bg-red-700 text-white px-8 py-4 rounded-2xl font-semibold transition-colors shadow-sm flex items-center justify-center gap-2 h-14 shrink-0"
+                className="bg-red-600 hover:bg-red-700 text-white px-4 sm:px-8 py-4 rounded-2xl font-semibold transition-colors shadow-sm flex items-center justify-center gap-2 h-14 shrink-0"
                 title="Stop AI response"
               >
                 <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
@@ -1126,8 +930,9 @@ Phone: ${info.guestPhone}`
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 type="submit"
+                aria-label="Send message"
                 disabled={!input.trim()}
-                className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 dark:disabled:bg-[#2a2a2a] disabled:cursor-not-allowed text-white px-8 py-4 rounded-2xl font-semibold transition-colors shadow-sm disabled:shadow-none flex items-center justify-center gap-2 h-14 shrink-0"
+                className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 dark:disabled:bg-[#2a2a2a] disabled:cursor-not-allowed text-white px-4 sm:px-8 py-4 rounded-2xl font-semibold transition-colors shadow-sm disabled:shadow-none flex items-center justify-center gap-2 h-14 shrink-0"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
@@ -1139,7 +944,7 @@ Phone: ${info.guestPhone}`
         </form>
       </footer>
 
-      
+
       {showBooking && (
         <BookingConfirmation
           booking={showBooking}
@@ -1148,7 +953,7 @@ Phone: ${info.guestPhone}`
         />
       )}
 
-      
+
       <ChatHistorySidebar
         isOpen={showHistory}
         onClose={() => setShowHistory(false)}
@@ -1162,7 +967,7 @@ Phone: ${info.guestPhone}`
   );
 }
 
-function DateSelectorWrapper({ initialData, onConfirm }: { initialData: any, onConfirm: (data: any) => void }) {
+function DateSelectorWrapper({ initialData, onConfirm }: { initialData: DateFields, onConfirm: (data: DateFields) => void }) {
   const [data, setData] = useState(initialData);
 
   return (
@@ -1171,10 +976,11 @@ function DateSelectorWrapper({ initialData, onConfirm }: { initialData: any, onC
         checkIn={data.checkIn}
         checkOut={data.checkOut}
         adults={data.adults}
-        children={data.children}
+        childCount={data.children}
         onUpdate={(newData) => setData({ ...data, ...newData })}
       />
       <Button
+        disabled={!data.checkIn || !data.checkOut || data.checkOut <= data.checkIn}
         onClick={() => onConfirm(data)}
         className="self-end bg-blue-600 text-white"
       >

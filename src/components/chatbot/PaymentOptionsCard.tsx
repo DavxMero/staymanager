@@ -47,7 +47,7 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                         </div>
                         Payment Options
                     </h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Choose how you'd like to pay</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Choose how you&apos;d like to pay</p>
                 </div>
                 <div className="text-right">
                     <div className="text-xs text-gray-500 dark:text-gray-400">Total Amount</div>
@@ -62,7 +62,7 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                 <div className="bg-white dark:bg-gray-800/50 rounded-xl p-4 border-2 border-gray-200 dark:border-gray-600">
                     <div className="flex items-center gap-2 mb-3">
                         <CheckCircle className="w-5 h-5 text-green-600 dark:text-green-400" />
-                        <span className="font-semibold text-gray-900 dark:text-white">Pay Now</span>
+                        <span className="font-semibold text-gray-900 dark:text-white">Ask how to pay</span>
                         <span className="ml-auto text-xs bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 px-2 py-1 rounded-full font-medium">
                             Instant Confirmation
                         </span>
@@ -73,7 +73,7 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                         <PaymentMethodButton
                             icon={<Building2 className="w-5 h-5" />}
                             title="Bank Transfer"
-                            subtitle="BCA 7125348238 - Dava Romero"
+                            subtitle="Ask the front desk for transfer details"
                             selected={selectedMethod === 'now' && selectedPaymentType === 'bank'}
                             onClick={() => handlePayNow('bank')}
                             color="blue"
@@ -82,7 +82,7 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                         <PaymentMethodButton
                             icon={<CreditCard className="w-5 h-5" />}
                             title="Credit Card"
-                            subtitle="Visa, Mastercard, Amex"
+                            subtitle="Check with the front desk"
                             selected={selectedMethod === 'now' && selectedPaymentType === 'card'}
                             onClick={() => handlePayNow('card')}
                             color="purple"
@@ -91,7 +91,7 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                         <PaymentMethodButton
                             icon={<Wallet className="w-5 h-5" />}
                             title="E-Wallet"
-                            subtitle="GoPay, OVO, DANA, ShopeePay"
+                            subtitle="Check with the front desk"
                             selected={selectedMethod === 'now' && selectedPaymentType === 'ewallet'}
                             onClick={() => handlePayNow('ewallet')}
                             color="green"
@@ -125,8 +125,7 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                             className="mt-3 bg-orange-50 dark:bg-orange-900/20 rounded-lg p-3 border border-orange-200 dark:border-orange-700"
                         >
                             <p className="text-xs text-orange-800 dark:text-orange-300">
-                                ⚠️ Your reservation will be <strong>pending</strong> until confirmed by our front office.
-                                You'll need to contact us or visit the hotel to complete the payment.
+                                Your payment is pending. Please pay at the front desk on arrival.
                             </p>
                         </motion.div>
                     )}
@@ -140,16 +139,16 @@ export function PaymentOptionsCard({ totalAmount, onPaymentSelect }: PaymentOpti
                     >
                         <div className="flex items-center gap-2 mb-2">
                             <CheckCircle className="w-5 h-5" />
-                            <span className="font-bold">Ready to Confirm Payment</span>
+                            <span className="font-bold">Payment instructions</span>
                         </div>
                         <div className="text-sm opacity-90">
-                            Please complete your payment via{' '}
+                            Ask the front desk about paying by{' '}
                             <strong>
                                 {selectedPaymentType === 'bank' && 'Bank Transfer'}
                                 {selectedPaymentType === 'card' && 'Credit Card'}
                                 {selectedPaymentType === 'ewallet' && 'E-Wallet'}
                             </strong>
-                            , then let me know once it's done!
+                            . Contact the front desk to verify your payment.
                         </div>
                     </motion.div>
                 )}

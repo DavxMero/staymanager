@@ -1,16 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
-  testDir: './docs/verification',
-  testMatch: ['bbt-playwright.spec.ts', 'thesis-screenshot-capture.spec.ts'],
+  testDir: './tests',
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
   workers: 1,
   reporter: [
     ['list'],
-    ['json', { outputFile: 'docs/verification/bbt-results.json' }],
-    ['html', { outputFolder: 'docs/verification/bbt-html-report', open: 'never' }],
+    ['json', { outputFile: 'test-results/results.json' }],
+    ['html', { outputFolder: 'test-results/html-report', open: 'never' }],
   ],
   timeout: 90_000,
   expect: { timeout: 30_000 },
@@ -24,7 +23,9 @@ export default defineConfig({
   },
   projects: [
     {
-      name: 'chromium',
+      name: 'e2e',
+      testDir: './tests/e2e',
+      testMatch: ['**/*.spec.ts'],
       use: { ...devices['Desktop Chrome'] },
     },
     {

@@ -56,7 +56,7 @@ export async function POST(request: Request) {
         try {
             const filepath = `${user.id}/${Date.now()}-${filename}`;
 
-            const { data, error } = await supabase.storage
+            const { error } = await supabase.storage
                 .from("chat-attachments")
                 .upload(filepath, fileBuffer, {
                     contentType: file.type,

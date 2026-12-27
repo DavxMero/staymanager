@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server"
 import { DashboardClient } from "@/components/dashboard/DashboardClient"
+import { getServerUserContext, hasPermission, serviceClient } from '@/lib/auth/server-permissions'
 import { redirect } from "next/navigation"
 
 export const metadata = {
@@ -10,24 +11,14 @@ export const metadata = {
 export default async function DashboardPage() {
   const supabase = await createClient()
 
-  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  const ctx = await getServerUserContext()
+  if (!ctx) redirect('/login')
+  if (!hasPermission(ctx, 'dashboard')) redirect('/chatbot')
 
-  let isGuest = true
-  let brandingName = "Harmoni Retreat"
-  let userName = "Guest"
-
-  if (user) {
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, full_name, role_type')
-      .eq('id', user.id)
-      .single()
-
-    isGuest = profile?.role_type === 'guest'
-    brandingName = isGuest ? "Harmoni Retreat" : "StayManager Dashboard"
-    userName = profile?.full_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'Guest'
-  }
+  const [{ data: profile }, { data: hotel }] = await Promise.all([
+    supabase.from('profiles').select('full_name').or(`user_id.eq.${ctx.userId},id.eq.${ctx.userId}`).limit(1).maybeSingle(),
+    supabase.from('hotel_settings').select('brand_name').limit(1).maybeSingle(),
+  ])
 
   const [
     { data: rooms },
@@ -44,7 +35,7 @@ export default async function DashboardPage() {
       .select('*')
       .order('created_at', { ascending: false })
       .limit(10),
-    supabase.from('profiles').select('id, full_name, role')
+    serviceClient.from('staff_members').select('is_active')
   ])
 
   const safeRooms = rooms || []
@@ -54,7 +45,7 @@ export default async function DashboardPage() {
 
   const staffCount = {
     total: safeStaffRes.length,
-    active: Math.max(0, safeStaffRes.length - 2)
+    active: safeStaffRes.filter(member => member.is_active).length
   }
 
   return (
@@ -63,9 +54,9 @@ export default async function DashboardPage() {
       initialReservations={safeReservations}
       initialFacilityRequests={safeFacilityRequests}
       initialStaffCount={staffCount}
-      userName={userName}
-      isGuest={isGuest}
-      brandingName={brandingName}
+      userName={profile?.full_name || ctx.email?.split("@")[0] || "Staff"}
+      isGuest={false}
+      brandingName={hotel?.brand_name || "StayManager"}
     />
   )
 }

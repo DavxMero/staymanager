@@ -31,13 +31,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { supabase } from '@/lib/supabaseClient'
-import { Invoice, Reservation, BillingItem } from '@/types'
+import { processInvoice } from '@/app/billing/actions'
+import { Invoice, BillingItem, Reservation } from '@/types'
 import { toast } from 'sonner'
 
 interface InvoiceDetailClientProps {
   invoice: Invoice
-  reservation: any
+  reservation: (Reservation & { guests: { full_name: string; email: string; phone: string } | null; rooms: { number: string; type: string } | null }) | null
   initialBillingItems: BillingItem[]
 }
 
@@ -50,45 +50,26 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
 
   const statusColors = {
     paid: "bg-green-100 text-green-800 border-green-200",
-    pending: "bg-yellow-100 text-yellow-800 border-yellow-200",
+    sent: "bg-yellow-100 text-yellow-800 border-yellow-200",
     overdue: "bg-red-100 text-red-800 border-red-200"
   }
 
-  const handleAddItems = async (newItems: Omit<BillingItem, 'id' | 'created_at'>[]) => {
+  const [method, setMethod] = useState<'cash' | 'card' | 'transfer' | 'qris'>('cash')
+  const editable = ['draft', 'sent', 'overdue'].includes(currentInvoice.status)
+  const otherCharges = currentInvoice.subtotal - items.reduce((sum, item) => sum + Number(item.total_price), 0)
+
+  const applyInvoice = async (operation: Parameters<typeof processInvoice>[0]['operation']) => {
+    if (isProcessing || !editable) return
     setIsProcessing(true)
     try {
-
-      const { data: insertedItems, error: insertError } = await supabase
-        .from('billing_items')
-        .insert(newItems)
-        .select('*')
-
-      if (insertError) throw insertError
-
-      const newItemsTotal = newItems.reduce((sum, item) => sum + item.total_price, 0)
-      const newSubtotal = currentInvoice.subtotal + newItemsTotal
-      const newTotal = newSubtotal + currentInvoice.tax_amount - currentInvoice.discount_amount
-
-      const { data: updatedInvoice, error: updateError } = await supabase
-        .from('invoices')
-        .update({
-          subtotal: newSubtotal,
-          total_amount: newTotal,
-          amount: newTotal
-        })
-        .eq('id', currentInvoice.id)
-        .select()
-        .single()
-
-      if (updateError) throw updateError
-
-      setItems([...(insertedItems as BillingItem[]), ...items])
-      setCurrentInvoice(updatedInvoice)
+      const result = await processInvoice({ id: currentInvoice.id, expected: currentInvoice.total_amount, operation })
+      if (!result.data) throw new Error(result.error)
+      setItems(result.data.items)
+      setCurrentInvoice(result.data.invoice)
       setIsAddingItem(false)
-      toast.success('Items added to invoice')
+      toast.success('lines' in operation ? 'Items added to invoice' : 'Payment recorded')
     } catch (error) {
-      console.error('Failed to add items:', error)
-      toast.error('Failed to add items', { description: (error as Error).message })
+      toast.error('Invoice update failed', { description: (error as Error).message })
     } finally {
       setIsProcessing(false)
     }
@@ -98,30 +79,9 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
     window.print()
   }
 
-  const handleMarkAsPaid = async () => {
-    if (confirm("Are you sure you want to mark this invoice as paid?")) {
-      setIsProcessing(true)
-      try {
-        const { data: updatedInvoice, error } = await supabase
-          .from('invoices')
-          .update({ status: 'paid', paid_at: new Date().toISOString() })
-          .eq('id', currentInvoice.id)
-          .select()
-          .single()
-
-        if (error) throw error
-        setCurrentInvoice(updatedInvoice)
-        toast.success('Invoice marked as paid')
-
-        if (reservation?.id) {
-          await supabase.from('reservations').update({ payment_status: 'paid' }).eq('id', reservation.id)
-        }
-      } catch (error) {
-        console.error('Failed to mark as paid:', error)
-        toast.error('Failed to mark as paid', { description: (error as Error).message })
-      } finally {
-        setIsProcessing(false)
-      }
+  const handleMarkAsPaid = () => {
+    if (confirm(`Confirm receipt of ${formatCurrencyCompat(currentInvoice.total_amount)} via ${method.toUpperCase()}?`)) {
+      void applyInvoice({ method })
     }
   }
 
@@ -132,15 +92,24 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
       className="space-y-6 pb-20 print:pb-0"
     >
 
-      <div className="flex items-center justify-between print:hidden">
+      <div className="flex flex-wrap gap-3 items-center justify-between print:hidden">
         <Button variant="ghost" className="gap-2" onClick={() => router.push('/billing')}>
           <ArrowLeft className="h-4 w-4" /> Back to Billing
         </Button>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Button variant="outline" className="gap-2" onClick={handlePrint}>
             <Printer className="h-4 w-4" /> Print Invoice
           </Button>
-          {currentInvoice.status !== 'paid' && (
+          {editable && (
+            <select aria-label="Payment method" value={method} onChange={e => setMethod(e.target.value as typeof method)}
+              className="h-10 rounded-md border bg-background px-2" disabled={isProcessing}>
+              <option value="cash">Cash</option>
+              <option value="card">Card</option>
+              <option value="transfer">Transfer</option>
+              <option value="qris">QRIS</option>
+            </select>
+          )}
+          {editable && (
             <Button
               className="gap-2 bg-green-600 hover:bg-green-700"
               onClick={handleMarkAsPaid}
@@ -152,7 +121,7 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
                 </>
               ) : (
                 <>
-                  <CreditCard className="h-4 w-4" /> Mark as Paid
+                  <CreditCard className="h-4 w-4" /> Record payment
                 </>
               )}
             </Button>
@@ -215,7 +184,7 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
           <div className="space-y-4">
             <div className="flex items-center justify-between print:hidden">
               <h3 className="text-xl font-semibold">Itemized Charges</h3>
-              {currentInvoice.status !== 'paid' && (
+              {editable && (
                 <Button variant="outline" size="sm" className="gap-2" onClick={() => setIsAddingItem(true)}>
                   <Plus className="h-4 w-4" /> Add Item
                 </Button>
@@ -235,13 +204,13 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
                 </thead>
                 <tbody className="divide-y">
 
-                  {reservation && (
+                  {otherCharges > 0 && (
                     <tr className="bg-white dark:bg-slate-950">
-                      <td className="px-4 py-4 font-medium">Accommodation (Room Rate)</td>
-                      <td className="px-4 py-4 text-center"><Badge variant="outline">Room</Badge></td>
+                      <td className="px-4 py-4 font-medium">{currentInvoice.notes?.startsWith('checkout') ? 'Other checkout charges' : 'Base invoice charges'}</td>
+                      <td className="px-4 py-4 text-center"><Badge variant="outline">Invoice</Badge></td>
                       <td className="px-4 py-4 text-right">1</td>
-                      <td className="px-4 py-4 text-right">{formatCurrencyCompat(reservation.room_total)}</td>
-                      <td className="px-4 py-4 text-right font-medium">{formatCurrencyCompat(reservation.room_total)}</td>
+                      <td className="px-4 py-4 text-right">{formatCurrencyCompat(otherCharges)}</td>
+                      <td className="px-4 py-4 text-right font-medium">{formatCurrencyCompat(otherCharges)}</td>
                     </tr>
                   )}
 
@@ -310,7 +279,7 @@ export function InvoiceDetailClient({ invoice, reservation, initialBillingItems 
             ) : (
               <AddBillingItemForm
                 reservationId={reservation?.id?.toString() || currentInvoice.reservation_id}
-                onAddItem={handleAddItems}
+                onAddItem={lines => applyInvoice({ lines })}
                 onCancel={() => setIsAddingItem(false)}
               />
             )}

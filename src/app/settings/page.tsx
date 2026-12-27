@@ -1,6 +1,6 @@
 'use client'
 
-import React from 'react'
+import Link from 'next/link'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ProfileSettings } from './profile-settings'
 import { HotelSettings } from './hotel-settings'
@@ -32,7 +32,7 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="profile" className="space-y-6">
-        <TabsList className="grid w-full grid-cols-2 lg:w-[600px] lg:grid-cols-4">
+        <TabsList className="flex h-auto w-full flex-wrap sm:max-w-xl">
           <TabsTrigger value="profile" className="flex items-center gap-2">
             <User className="h-4 w-4" />
             Profile
@@ -77,8 +77,9 @@ export default function SettingsPage() {
 
         {canManageBilling && (
           <TabsContent value="billing" className="space-y-6">
-            <div className="flex items-center justify-center h-[200px] border rounded-lg bg-muted/10">
-              <p className="text-muted-foreground">Billing settings coming soon...</p>
+            <div className="flex flex-wrap gap-6 rounded-lg border p-5 text-sm font-medium">
+              <Link className="underline underline-offset-4" href="/billing">View invoices</Link>
+              <Link className="underline underline-offset-4" href="/billing/pending">Review pending payments</Link>
             </div>
           </TabsContent>
         )}

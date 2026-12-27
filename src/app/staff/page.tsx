@@ -192,7 +192,7 @@ export default function StaffPage() {
       }
 
       setStaff(data || [])
-      console.log(`Loaded ${(data || []).length} staff members`)
+
     } catch (err) {
       console.error('Error fetching staff:', err)
       setError('Failed to load staff: ' + (err as Error).message)
@@ -200,7 +200,6 @@ export default function StaffPage() {
       setLoading(false)
     }
   }
-
 
   const resetForm = () => {
     setFormData({
@@ -239,7 +238,7 @@ export default function StaffPage() {
       shift_start: member.shift_start,
       shift_end: member.shift_end,
       status: member.status,
-      hire_date: member.hire_date,
+      hire_date: member.hire_date || '',
       hourly_rate: member.hourly_rate?.toString() || '',
       address: member.address || '',
       emergency_contact_name: member.emergency_contact_name || '',
@@ -266,7 +265,7 @@ export default function StaffPage() {
         shift_start: formData.shift_start,
         shift_end: formData.shift_end,
         status: formData.status,
-        hire_date: formData.hire_date,
+        hire_date: formData.hire_date || null,
         hourly_rate: formData.hourly_rate ? parseFloat(formData.hourly_rate) : null,
         address: formData.address || null,
         emergency_contact_name: formData.emergency_contact_name || null,
@@ -387,7 +386,6 @@ export default function StaffPage() {
         </Button>
       </div>
 
-      
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <Card>
           <CardContent className="flex items-center justify-between p-6">
@@ -433,7 +431,6 @@ export default function StaffPage() {
         </Card>
       </div>
 
-      
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -486,7 +483,6 @@ export default function StaffPage() {
         </CardContent>
       </Card>
 
-      
       <Card>
         <CardHeader>
           <CardTitle>Staff Members ({filteredStaff.length})</CardTitle>
@@ -587,7 +583,7 @@ export default function StaffPage() {
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() => handleDelete(member)}
-                                className="text-red-600"
+                                className="bg-destructive text-white focus:bg-red-800 focus:text-white [&_svg]:text-white"
                               >
                                 <Trash2 className="mr-2 h-4 w-4" />
                                 Delete
@@ -605,7 +601,6 @@ export default function StaffPage() {
         </CardContent>
       </Card>
 
-      
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
         <DialogContent className="sm:max-w-[600px] max-h-[90vh] overflow-y-auto invisible-scrollbar">
           <DialogHeader>
@@ -669,7 +664,6 @@ export default function StaffPage() {
               </div>
             </div>
 
-            
             <div className="space-y-4">
               <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wide">
                 Job Information
@@ -748,7 +742,6 @@ export default function StaffPage() {
               </div>
             </div>
 
-            
             <div className="space-y-4">
               <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wide">
                 Work Schedule
@@ -775,7 +768,6 @@ export default function StaffPage() {
               </div>
             </div>
 
-            
             <div className="space-y-4">
               <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wide">
                 Additional Information

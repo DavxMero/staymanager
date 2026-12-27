@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -6,13 +6,13 @@ import { Label } from '@/components/ui/label'
 import { createClient } from '@/lib/supabase/client'
 import { User } from '@supabase/supabase-js'
 import { toast } from 'sonner'
-import { User as UserIcon, Mail, Phone, Save, Loader2 } from 'lucide-react'
+import { User as UserIcon, Mail, Save, Loader2 } from 'lucide-react'
 import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "@/components/ui/select"
 
 const COUNTRY_CODES = [
@@ -65,8 +65,8 @@ export function ProfileSettings() {
 
             if (error) throw error
             toast.success('Profile updated successfully')
-        } catch (error: any) {
-            toast.error(error.message || 'Failed to update profile')
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Failed to update profile')
         } finally {
             setLoading(false)
         }
